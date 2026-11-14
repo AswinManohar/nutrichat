@@ -2,10 +2,10 @@
 
 A pending confirmation card shows via `GET /meals/pending`. After a client
 logs it locally through `POST /meals/log-items` with the card's
-`conversation_id`, the paused LangGraph thread must be marked resolved so
+`conversation_id`, the paused LangGraph thread must be deleted so
 `GET /meals/pending` no longer returns it (research R4). Repeating the same
-`client_request_id` must stay idempotent and not re-raise/duplicate the
-resolution.
+`client_request_id` must stay idempotent; deleting a thread that is already
+gone is a no-op.
 
 Uses a real `InMemorySaver` checkpointer and the real compiled graph (not a
 mock) so this exercises actual LangGraph state semantics, while
@@ -106,7 +106,7 @@ def client(checkpointer: InMemorySaver, app_factory) -> TestClient:
     return TestClient(app)
 
 
-def test_pending_card_resolved_after_log_items(
+def test_pending_card_thread_deleted_after_log_items(
     client: TestClient, checkpointer: InMemorySaver
 ) -> None:
     import asyncio
@@ -130,10 +130,13 @@ def test_pending_card_resolved_after_log_items(
         )
     assert resp.status_code == 200
 
-    # Pending card is gone.
+    # Pending card is gone, and so is every checkpoint of its thread.
     resp = client.get(f"/meals/pending?conversation_id={_CONVO}")
     assert resp.status_code == 200
     assert resp.json() == {"paused": False}
+    # InMemorySaver.storage is a defaultdict, so the read above re-creates an
+    # empty entry; what matters is that no checkpoint is left in it.
+    assert not any(checkpointer.storage[f"{_USER}:{_CONVO}"].values())
 
 
 def test_log_items_without_conversation_id_does_not_touch_pending(
@@ -155,7 +158,7 @@ def test_log_items_without_conversation_id_does_not_touch_pending(
     assert resp.json()["paused"] is True
 
 
-def test_replayed_client_request_id_stays_idempotent_and_still_resolves(
+def test_replayed_client_request_id_stays_idempotent_and_card_stays_gone(
     client: TestClient, checkpointer: InMemorySaver
 ) -> None:
     import asyncio
@@ -183,7 +186,7 @@ def test_replayed_client_request_id_stays_idempotent_and_still_resolves(
     logged.assert_awaited_once()
 
     # Replay: persist_meal must not be called again, dedup response returned,
-    # pending resolution still applied (already resolved -> no-op).
+    # and deleting the already-deleted thread again is a no-op.
     with (
         patch("backend.api.meals.persist_meal", logged),
         patch(
@@ -366,68 +369,3 @@ def test_food_correction_fk_cascades_on_meal_delete() -> None:
     fk = next(iter(FoodCorrection.__table__.c.meal_log_id.foreign_keys))
     assert fk.column.table.name == "meal_log"
     assert fk.ondelete == "CASCADE"
-
-
-# ---------------------------------------------------------------------------
-# Extra requirement: `resolved` must reset to False on a NEW user turn in a
-# reused thread, otherwise a second card in that thread would never show as
-# pending (get_pending_card checks `resolved` and would see the stale True
-# left over from the first card's log-items resolution).
-# ---------------------------------------------------------------------------
-
-
-def test_resolved_flag_reset_on_fresh_meal_logging_turn() -> None:
-    """A brand-new (unpaused) meal-logging turn must seed `resolved: False`
-    in the initial graph state. Without this, a thread reused after an
-    earlier card was resolved via POST /meals/log-items (T008/T009) would
-    leave `resolved: True` in the checkpoint, and get_pending_card would
-    then treat this turn's NEW card as already handled the moment it
-    pauses again."""
-    import asyncio
-    from unittest.mock import AsyncMock, MagicMock, patch
-
-    from backend.agent.orchestrator import handle_message
-    from backend.agent.routing.system_one import RoutingJudgment
-
-    def _log_judgment() -> RoutingJudgment:
-        return RoutingJudgment(
-            intent="log_meal",
-            certainty=0.99,
-            raw_choice="log_meal",
-            reports_food=0.99,
-            needs_guidance=0.01,
-            latency_ms=1.0,
-            model="glide",
-            input_tokens=700,
-        )
-
-    async def _run() -> None:
-        graph = MagicMock()
-        paused_state = MagicMock(next=())
-        resumed_state = MagicMock(next=("present",))
-        graph.aget_state = AsyncMock(side_effect=[paused_state, resumed_state])
-        graph.aupdate_state = AsyncMock()
-        graph.ainvoke = AsyncMock(
-            return_value={
-                "messages": [],
-                "usda_results": [],
-            }
-        )
-        with (
-            patch("backend.agent.meal_logging.handler.build_graph", return_value=graph),
-            patch(
-                "backend.agent.orchestrator.judge_message",
-                AsyncMock(return_value=(_log_judgment(), None)),
-            ),
-            patch(
-                "backend.agent.meal_logging.handler.consume_llm_credit",
-                AsyncMock(return_value=True),
-            ),
-        ):
-            await handle_message(_USER, "2 eggs and toast", _CONVO, None)
-
-        graph.ainvoke.assert_awaited_once()
-        initial_state = graph.ainvoke.await_args.args[0]
-        assert initial_state["resolved"] is False
-
-    asyncio.run(_run())

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
+import psycopg
 from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from backend import tracing
 from backend.agent.llm import FLASH_LITE_MODEL
@@ -13,6 +16,8 @@ from backend.agent.meal_logging.card import card_fields
 from backend.agent.meal_logging.graph import build_graph
 from backend.agent.turn import turn_response
 from backend.quota import UPGRADE_MSG, consume_llm_credit
+
+logger = logging.getLogger(__name__)
 
 # Compiling the StateGraph is pure CPU work with no per-message state, so do it
 # once per checkpointer instead of on every turn. Keyed by checkpointer identity:
@@ -58,7 +63,7 @@ async def get_pending_card(
     graph = graph_for(checkpointer)
     config = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
     state = await graph.aget_state(config)
-    if not state.next or state.values.get("resolved"):
+    if not state.next:
         return {"paused": False}
     messages = state.values.get("messages", [])
     ai_texts = [m.content for m in messages if getattr(m, "type", "") == "ai"]
@@ -69,36 +74,31 @@ async def get_pending_card(
     }
 
 
-async def resolve_pending(
-    user_id: str,
-    thread_id: str,
-    checkpointer: Any,
-) -> None:
-    """Mark a paused thread's confirmation card resolved (spec 003, T008).
+async def end_thread(checkpointer: Any, thread_id: str) -> None:
+    """Delete a meal card's checkpoints once the card is finished.
 
-    Called from `POST /meals/log-items` after a client-side local swap/edit
-    flow logs a meal directly (no LLM round trip), so the LangGraph
-    checkpoint that produced the original card never learns the card was
-    handled. Without this, `get_pending_card` would keep returning the
-    stale, unswapped card on the next pending-recovery poll (research R4).
+    A thread holds one card. Once it is logged, cancelled or found not to be
+    food, nothing reads it again: the meal is in ``meal_log`` and the client
+    starts a new conversation id. Called after every ending, including
+    ``POST /meals/log-items``, which logs an edited card without the graph.
+    Idempotent: deleting a thread that is already gone does nothing.
 
-    This never deletes checkpoint rows (rule U1) -- it writes one more
-    checkpoint on top with `resolved=True`, which `get_pending_card` checks.
-    The full history therefore stays intact for debugging/audit.
-
-    Idempotent and a no-op if nothing is paused for this thread.
+    Never raises. A failed delete leaves the thread to the idle sweep
+    (``workers/tasks.py sweep_idle_checkpoints``), so it costs storage only.
 
     Args:
-        user_id: Supabase Auth UUID.
-        thread_id: LangGraph thread ID (`{user_id}:{conversation_id}`).
-        checkpointer: AsyncPostgresSaver instance from app.state.
+        checkpointer: The saver the graph was compiled with. A graph compiled
+            without one (``None``, or ``True`` inside a parent graph) has
+            nothing of its own to delete.
+        thread_id: LangGraph thread ID (``{user_id}:{conversation_id}``).
     """
-    graph = graph_for(checkpointer)
-    config = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
-    state = await graph.aget_state(config)
-    if not state.next or state.values.get("resolved"):
+    if not isinstance(checkpointer, BaseCheckpointSaver):
         return
-    await graph.aupdate_state(config, {"resolved": True}, as_node="present")
+    try:
+        await checkpointer.adelete_thread(thread_id)
+    except psycopg.Error as exc:
+        logger.warning("could not delete finished meal card thread: %s", exc)
+        tracing.record_handled(exc, stage="end_thread")
 
 
 async def handle_meal_logging(
@@ -153,7 +153,7 @@ async def handle_meal_logging(
             if meal_type is not None:
                 update["meal_type"] = meal_type
             await graph.aupdate_state(config, update)
-            result = await graph.ainvoke(None, config=config)
+            result = await graph.ainvoke(None, config=config, durability="exit")
         else:
             # Fresh start: consume one credit for the extraction LLM call.
             granted = await consume_llm_credit(user_id)
@@ -175,15 +175,11 @@ async def handle_meal_logging(
                     "meal_id": None,
                     "decomposed_entities": [],
                     "pre_decompose_entities": [],
-                    # A new user turn always starts unresolved, even when the
-                    # thread was reused after a previous card was logged via
-                    # POST /meals/log-items (resolve_pending, T008/T009).
-                    # Without this, a leftover resolved=True from that prior
-                    # card would make get_pending_card treat THIS turn's new
-                    # card as already handled the moment it pauses again.
-                    "resolved": False,
                 },
                 config=config,
+                # Only the state at the card is ever read back, so save once
+                # when the graph pauses or ends instead of after every node.
+                durability="exit",
             )
 
         # Check if graph paused again (e.g. after correction loop re-presents card)
@@ -205,6 +201,7 @@ async def handle_meal_logging(
             response.update(await card_fields(user_id, result, response["message"]))
         else:
             response["meal_id"] = result.get("meal_id")
+            await end_thread(graph.checkpointer, thread_id)
         span.set_attribute(
             "gen_ai.output.messages",
             _genai_messages("assistant", response["message"]),

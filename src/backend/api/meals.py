@@ -12,7 +12,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agent.intake.history import get_category_breakdown
-from backend.agent.meal_logging.handler import get_pending_card, resolve_pending
+from backend.agent.meal_logging.handler import end_thread, get_pending_card
 from backend.agent.meal_logging.meals import (
     MEAL_CATEGORIES,
     MealLogResult,
@@ -319,12 +319,12 @@ async def log_items(
     pre-select race is still caught via the unique index on
     (user_id, client_request_id) and answered the same way.
 
-    When ``conversation_id`` is set, the paused LangGraph thread that
-    produced this card (if any) is marked resolved on every successful
-    return path, so `GET /meals/pending` stops returning it (spec 003,
-    research R4). Card items may have been swapped locally on the client
-    without the graph ever learning about it, so without this a later
-    pending-recovery poll could resurrect the stale, unswapped card.
+    When ``conversation_id`` is set, the LangGraph thread that produced
+    this card (if any) is deleted on every successful return path, so
+    `GET /meals/pending` stops returning it (spec 003, research R4). Card
+    items may have been swapped locally on the client without the graph
+    ever learning about it, so without this a later pending-recovery poll
+    could resurrect the stale, unswapped card.
 
     Raises:
         HTTPException 409: The meal hits an allergy or medication-food
@@ -347,7 +347,7 @@ async def log_items(
     if req.client_request_id:
         existing = await _find_by_client_request_id(user_id, req.client_request_id)
         if existing is not None:
-            await _resolve_pending_if_any(request, user_id, req.conversation_id)
+            await _end_card_thread(request, user_id, req.conversation_id)
             return _dedup_result(existing)
 
     item_dicts = [it.model_dump(exclude={"correction"}) for it in req.items]
@@ -376,7 +376,7 @@ async def log_items(
             corrections=corrections,
             extra_flags=extra_flags,
         )
-        await _resolve_pending_if_any(request, user_id, req.conversation_id)
+        await _end_card_thread(request, user_id, req.conversation_id)
         return result
     except IntegrityError:
         # Lost the race: another request with the same client_request_id
@@ -389,14 +389,14 @@ async def log_items(
         existing = await _find_by_client_request_id(user_id, req.client_request_id)
         if existing is None:
             raise
-        await _resolve_pending_if_any(request, user_id, req.conversation_id)
+        await _end_card_thread(request, user_id, req.conversation_id)
         return _dedup_result(existing)
 
 
-async def _resolve_pending_if_any(
+async def _end_card_thread(
     request: Request, user_id: str, conversation_id: str | None
 ) -> None:
-    """Mark the paused card for `conversation_id` resolved, if one was sent.
+    """End the chat card for `conversation_id` now that it was logged directly.
 
     No-op when the client didn't send a `conversation_id` (older clients,
     or a log-items call with no matching chat thread).
@@ -408,8 +408,7 @@ async def _resolve_pending_if_any(
     """
     if not conversation_id:
         return
-    thread_id = f"{user_id}:{conversation_id}"
-    await resolve_pending(user_id, thread_id, request.app.state.checkpointer)
+    await end_thread(request.app.state.checkpointer, f"{user_id}:{conversation_id}")
 
 
 @router.delete("/log/{meal_id}", status_code=204)

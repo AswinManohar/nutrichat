@@ -64,11 +64,6 @@ class AgentState(TypedDict):
     # ingredients, kept so combine_node can restore them with their real
     # weight instead of a placeholder (#57).
     pre_decompose_entities: list[dict]
-    # Set by resolve_pending() (spec 003, T008) when a local client-side
-    # logging path (POST /meals/log-items) has already handled this paused
-    # card, so get_pending_card must stop returning it even though the
-    # LangGraph interrupt after "present" is technically still pending.
-    resolved: bool
 
 
 # ---------------------------------------------------------------------------
@@ -94,9 +89,12 @@ async def classify_node(state: AgentState) -> dict:
     # Offload the blocking LLM round-trip so the event loop isn't frozen
     # while one request is classifying an image (see decompose/extract below).
     result = await asyncio.to_thread(classify_food_image, image_b64)
+    # Nothing reads the photo after this node, and whatever is left in state is
+    # written to the checkpoint when the graph pauses at the card.
     if not result.is_food:
         reason = result.reason or "No food visible."
         return {
+            "image_b64": None,
             "messages": [
                 AIMessage(
                     content=(
@@ -104,11 +102,11 @@ async def classify_node(state: AgentState) -> dict:
                         "Try describing your meal instead."
                     )
                 )
-            ]
+            ],
         }
     combined = ", ".join(result.food_items + result.ingredients)
     # Inject as HumanMessage so extract_node reads it as the meal description
-    return {"messages": [HumanMessage(content=combined)]}
+    return {"image_b64": None, "messages": [HumanMessage(content=combined)]}
 
 
 async def saved_lookup_node(state: AgentState) -> dict:
