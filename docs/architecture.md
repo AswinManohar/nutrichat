@@ -162,6 +162,21 @@ written to `meal_log` until `log`. `auto_decompose` is a pass-through unless
 `features.auto_decompose_enabled` is set (currently false). `GET /meals/pending`
 lets a client recover a paused card.
 
+**What the checkpointer keeps.** A thread holds one card, and only its state at the
+pause is ever read back, so:
+
+- Each turn runs with `durability="exit"`: one checkpoint when the graph pauses or
+  ends, not one per node.
+- `classify` clears `image_b64` once the photo is classified, so no checkpoint holds
+  the photo.
+- When a card ends (logged, cancelled, or a photo with no food), and when
+  `POST /meals/log-items` logs it directly, `meal_logging.handler.end_thread` deletes
+  the thread from all three checkpoint tables. A failed delete is logged and left to
+  the sweep; it never fails the turn.
+- The daily `sweep_idle_checkpoints` deletes threads idle longer than
+  `checkpoints.idle_ttl_hours` (168): cards nobody answered and turns that stopped
+  mid-run.
+
 ### 4.4 Food resolution (`agent/food/usda.py`, `usda_local.py`, `usda_match.py`)
 
 ```
@@ -417,7 +432,9 @@ to Logfire. Override the tunables file with `NUTRICHAT_TUNABLES_PATH`.
 | `daily_summary`, `weekly_summary`, `nutrient_checkup` | worker outputs |
 | `telegram_link`, `integration_token`, `push_subscription`, `device_token` | channel bindings |
 
-LangGraph checkpoints live in the same database. Row level security is enabled on
+LangGraph checkpoints live in the same database (`checkpoints`, `checkpoint_blobs`,
+`checkpoint_writes`, created by the library's own `setup()`, not by Alembic). They
+hold open meal cards only; see 4.3 for when they are deleted. Row level security is enabled on
 user tables with an owner policy (`auth.uid() = user_id`); `guideline_chunk` has RLS
 on with no policy, so it is invisible to the Supabase REST API. The backend connects
 as the table owner and is unaffected. Day boundary: `Europe/Oslo`, resetting at
@@ -449,6 +466,7 @@ fresh event loop and disposes the engine afterward.
 | 07:00 | `send_daily_summary_push` (FCM) |
 | Sun 23:00 | `build_weekly_summary` |
 | Sun 23:20 | `dispatch_log_habits` → one rate-limited `infer_log_habits` per eligible user |
+| 03:00 | `sweep_idle_checkpoints` (meal-card threads idle > `checkpoints.idle_ttl_hours`) |
 | on demand | `embed_meal_summary`, `extract_and_store_facts`, `send_push_fcm` |
 
 The worker runs `--concurrency=${CELERY_CONCURRENCY:-2} --without-gossip
