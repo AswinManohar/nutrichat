@@ -258,6 +258,14 @@ class PromptsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class CheckpointsConfig(BaseModel):
+    """Lifetime of LangGraph meal-card threads (see db/checkpointer.py)."""
+
+    idle_ttl_hours: int = Field(gt=0)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class FeaturesConfig(BaseModel):
     auto_decompose_enabled: bool = True
 
@@ -276,6 +284,7 @@ class Tunables(BaseModel):
     summaries: SummariesConfig
     day: DayConfig
     nutrient_checkup: NutrientCheckupConfig
+    checkpoints: CheckpointsConfig
     routing: RoutingConfig
     glide: GlideConfig
     safety: SafetyConfig

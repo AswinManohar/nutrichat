@@ -28,6 +28,7 @@ from backend.core.nutrition_day import (
     nutrition_today,
     sql_day_params,
 )
+from backend.db.checkpointer import delete_idle_threads
 from backend.db.models import (
     DeviceToken,
     MealLog,
@@ -76,6 +77,10 @@ celery_app.conf.beat_schedule = {
     "send-daily-summary-push": {
         "task": "backend.workers.tasks.send_daily_summary_push",
         "schedule": crontab(hour=7, minute=0),
+    },
+    "sweep-idle-checkpoints": {
+        "task": "backend.workers.tasks.sweep_idle_checkpoints",
+        "schedule": crontab(hour=3, minute=0),
     },
 }
 
@@ -557,6 +562,27 @@ def send_push_fcm(
     from backend.push.fcm import send_to_user
 
     return _run(send_to_user(user_id, title, body, data))
+
+
+async def _sweep_idle_checkpoints(idle_hours: int) -> int:
+    """Delete idle meal-card threads in one transaction; return how many."""
+    async with get_session()() as session:
+        deleted = await delete_idle_threads(session, idle_hours)
+        await session.commit()
+    return deleted
+
+
+@celery_app.task(name="backend.workers.tasks.sweep_idle_checkpoints")
+def sweep_idle_checkpoints() -> int:
+    """Delete LangGraph threads idle longer than checkpoints.idle_ttl_hours.
+
+    Returns:
+        The number of threads deleted.
+    """
+    idle_hours = _TUNABLES.checkpoints.idle_ttl_hours
+    deleted = _run(_sweep_idle_checkpoints(idle_hours))
+    logfire.info("checkpoints_swept", n_threads=deleted, idle_ttl_hours=idle_hours)
+    return deleted
 
 
 async def _send_daily_summary_push() -> int:

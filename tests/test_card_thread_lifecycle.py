@@ -1,7 +1,8 @@
 """What a meal card leaves in the checkpointer, and when it is removed.
 
 A card's LangGraph thread is saved once per turn (durability="exit"), never
-holds the photo, and is deleted when the card ends.
+holds the photo, and is deleted when the card ends. Threads nobody finishes
+are removed by the idle sweep (db/checkpointer.py delete_idle_threads).
 
 The graph tests use the real compiled graph on an InMemorySaver, with the
 model calls, USDA lookup and meal insert mocked.
@@ -9,13 +10,17 @@ model calls, USDA lookup and meal insert mocked.
 
 from __future__ import annotations
 
+import os
 import pickle
+import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import psycopg
 import pytest
+from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
 
 from backend import tracing
@@ -202,3 +207,73 @@ async def test_a_failed_delete_does_not_fail_the_turn(capfire):
 @pytest.mark.parametrize("checkpointer", [None, True])
 async def test_a_graph_without_its_own_saver_has_nothing_to_delete(checkpointer):
     await handler.end_thread(checkpointer, _THREAD)
+
+
+# ---------------------------------------------------------------------------
+# The idle sweep, against the local throwaway Postgres
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def postgres_saver() -> Any:
+    """An AsyncPostgresSaver on the local test database, tables set up."""
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    from sqlalchemy.engine import make_url
+
+    url = os.environ.get("DATABASE_URL", "")
+    if not url:
+        pytest.skip("DATABASE_URL not set")
+    if make_url(url).host not in {"127.0.0.1", "localhost"}:
+        pytest.skip("DATABASE_URL is not a local throwaway database")
+    psycopg_url = url.replace("postgresql+asyncpg://", "postgresql://")
+    async with AsyncPostgresSaver.from_conn_string(psycopg_url) as saver:
+        await saver.setup()
+        yield saver
+
+
+async def _put_thread(saver: Any, thread_id: str, age: timedelta) -> None:
+    """Write one checkpoint with a pending write, timestamped `age` ago."""
+    checkpoint = empty_checkpoint()
+    checkpoint["ts"] = (datetime.now(UTC) - age).isoformat()
+    checkpoint["channel_values"] = {"entities": [{"food_name": "toast"}]}
+    config = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
+    saved = await saver.aput(config, checkpoint, {}, {"entities": "1"})
+    await saver.aput_writes(saved, [("messages", "hello")], task_id="task-1")
+
+
+async def _rows(session: Any, thread_id: str) -> dict[str, int]:
+    from sqlalchemy import text
+
+    counts = {}
+    for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+        result = await session.execute(
+            text(f"SELECT count(*) FROM {table} WHERE thread_id = :t"),  # noqa: S608
+            {"t": thread_id},
+        )
+        counts[table] = result.scalar_one()
+    return counts
+
+
+async def test_the_sweep_deletes_idle_threads_and_keeps_recent_ones(postgres_saver):
+    from backend.db.checkpointer import delete_idle_threads
+    from backend.db.session import dispose_engine, get_session
+
+    idle = f"sweep-test-idle-{uuid.uuid4()}"
+    recent = f"sweep-test-recent-{uuid.uuid4()}"
+    await _put_thread(postgres_saver, idle, timedelta(hours=200))
+    await _put_thread(postgres_saver, recent, timedelta(hours=1))
+    try:
+        async with get_session()() as session:
+            assert all((await _rows(session, idle)).values())
+            deleted = await delete_idle_threads(session, idle_hours=168)
+            await session.commit()
+
+            assert deleted >= 1
+            assert await _rows(session, idle) == dict.fromkeys(
+                ("checkpoints", "checkpoint_blobs", "checkpoint_writes"), 0
+            )
+            assert all((await _rows(session, recent)).values())
+    finally:
+        await postgres_saver.adelete_thread(idle)
+        await postgres_saver.adelete_thread(recent)
+        await dispose_engine()

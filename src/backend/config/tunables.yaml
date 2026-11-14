@@ -398,6 +398,13 @@ nutrient_checkup:
     Calcium: 1300         # mg
     "Vitamin B-12": 2.4   # mcg
 
+checkpoints:
+  # A meal card's LangGraph thread is deleted as soon as the card is logged,
+  # cancelled or found not to be food. A card nobody answers is deleted once
+  # it has been idle this long; after that the client sees no pending card.
+  # Used in: workers/tasks.py sweep_idle_checkpoints
+  idle_ttl_hours: 168
+
 features:
   # Off on feat/android-app (#57): a composite dish arrives as ONE item with the
   # extractor's gram estimate; the user opts in via "Break into ingredients".

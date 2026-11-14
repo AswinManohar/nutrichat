@@ -9,6 +9,30 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+# One statement, so the three tables are cleared in the same snapshot: a thread
+# that becomes active again mid-sweep is either deleted whole or kept whole.
+# `ts` is the checkpoint's own ISO timestamp, written by LangGraph.
+_DELETE_IDLE_THREADS = text(
+    """
+    WITH idle AS (
+        SELECT thread_id FROM checkpoints
+        GROUP BY thread_id
+        HAVING max((checkpoint->>'ts')::timestamptz)
+            < now() - make_interval(hours => :idle_hours)
+    ),
+    writes AS (
+        DELETE FROM checkpoint_writes WHERE thread_id IN (SELECT thread_id FROM idle)
+    ),
+    blobs AS (
+        DELETE FROM checkpoint_blobs WHERE thread_id IN (SELECT thread_id FROM idle)
+    )
+    DELETE FROM checkpoints WHERE thread_id IN (SELECT thread_id FROM idle)
+    RETURNING thread_id
+    """
+)
 
 
 async def _check_connection(conn: AsyncConnection[Any]) -> None:
@@ -59,3 +83,21 @@ async def pooled_checkpointer() -> AsyncIterator[AsyncPostgresSaver]:
         checkpointer = AsyncPostgresSaver(pool)
         await checkpointer.setup()
         yield checkpointer
+
+
+async def delete_idle_threads(session: AsyncSession, idle_hours: int) -> int:
+    """Delete every LangGraph thread whose last checkpoint is older than a limit.
+
+    Finished meal cards are deleted when they end (agent/meal_logging/handler.py
+    end_thread); this removes the rest: cards nobody answered, threads whose
+    delete failed, and turns that stopped mid-run.
+
+    Args:
+        session: An open session on the database that holds the checkpoints.
+        idle_hours: Age of a thread's newest checkpoint before it is deleted.
+
+    Returns:
+        The number of threads deleted. The caller commits.
+    """
+    result = await session.execute(_DELETE_IDLE_THREADS, {"idle_hours": idle_hours})
+    return len(set(result.scalars().all()))
