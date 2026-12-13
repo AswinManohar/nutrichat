@@ -16,6 +16,7 @@ architecture
 observability
 tuning-prompts
 usda-matching-methods
+memory-evals
 coaching-meal-plans
 telegram-bot
 integration-api

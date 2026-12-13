@@ -16,6 +16,12 @@ web work. It is still deployed and its tests and build still run in the
 production checks, so only touch it when a backend change would otherwise break
 them.
 
+**Telegram is discontinued.** The bot is not part of the app and is not
+deployed: releases ship the web and worker services only. `src/backend/telegram/`
+and `api/telegram_link.py` are dormant code kept only until they are removed.
+Do not add features there, do not deploy the Railway bot service, and ignore
+Telegram test failures. Treat `tests/test_telegram.py` as out of scope.
+
 ---
 
 ## Tech stack
@@ -35,9 +41,8 @@ them.
 | Auth | Supabase Auth (ES256 JWTs via JWKS; no dev bypass) |
 | Web frontend (not in active development) | React 19 · TypeScript · Vite · Tailwind CSS 4 · TanStack Query · Zustand |
 | Android | Kotlin · Jetpack Compose · Hilt · Retrofit · Room · supabase-kt (see android/CLAUDE.md) |
-| Telegram bot | aiogram 3 (polling for dev, webhook for prod) |
 | Food data | USDA FoodData Central (CC0): bundled SQLite → FDC API → LLM estimate |
-| Hosting | Railway (backend: web/worker/bot + Redis) · Netlify (frontend) · Supabase (Postgres) |
+| Hosting | Railway (backend: web/worker + Redis) · Netlify (frontend) · Supabase (Postgres) |
 
 ---
 
@@ -70,10 +75,10 @@ nutrichat/
 │   │       ├── decompose.py    # recipe -> ingredients
 │   │       ├── replace_ingredient.py
 │   │       ├── saved_meals.py
-│   │       └── history.py      # get_history hybrid search
+│   │       └── history.py      # range aggregates, staples, check-up (patterns only)
 │   ├── api/                    # FastAPI routers: meals, goals, my_meals, foods,
 │   │                           # coaching_feedback, memory, nutrient_checkup, mindful, quota,
-│   │                           # billing, push, devices, telegram_link, integrations
+│   │                           # billing, push, devices, integrations
 │   ├── auth/                   # supabase.py (JWT/JWKS), integration.py (API keys)
 │   ├── config/                 # tunables.yaml, prompts/
 │   ├── core/                   # nutrition_day.py (day boundaries)
@@ -89,7 +94,7 @@ nutrichat/
 │   │   ├── redis_client.py     # connection pool + helpers
 │   │   └── migrations/versions/
 │   ├── push/                   # FCM sender
-│   ├── telegram/               # aiogram bot
+│   ├── telegram/               # DISCONTINUED - not deployed, see below
 │   ├── workers/tasks.py        # Celery tasks + beat schedule
 │   └── main.py                 # FastAPI app
 ├── frontend/src/               # web app, not in active development
@@ -115,7 +120,7 @@ REDIS_URL=               # redis://...
 SUPABASE_URL=            # https://xxx.supabase.co
 SUPABASE_ANON_KEY=       # eyJ...
 USDA_API_KEY=            # fdc.nal.usda.gov/api-key-signup/
-# Full list (Logfire, Telegram, VAPID, Firebase, billing flags): .env.example
+# Full list (Logfire, VAPID, Firebase, billing flags): .env.example
 ```
 
 ---
@@ -123,15 +128,14 @@ USDA_API_KEY=            # fdc.nal.usda.gov/api-key-signup/
 ## Commands
 
 ```bash
-# Everything at once (API + frontend + Redis; optional worker and bot)
-bash scripts/run-local.sh [--worker] [--bot]
+# Everything at once (API + frontend + Redis; optional worker)
+bash scripts/run-local.sh [--worker]
 
 # Backend
 docker compose up -d                       # Postgres 16 + pgvector, Redis
 PYTHONPATH=src uv run alembic upgrade head
 uv run uvicorn backend.main:app --reload --port 8000 --app-dir src
 PYTHONPATH=src uv run celery -A backend.workers.tasks worker --loglevel=info
-PYTHONPATH=src uv run python -m backend.telegram.bot   # polling mode (dev)
 uv run pytest                              # DB tests need DATABASE_URL
 
 # Ship to production (checks → promote → deploy); see deploy-guide.md
@@ -154,6 +158,7 @@ python eval/gate.py --only intent_routing --runs 5 \
 python eval/probe_glide.py --check | --scores | --n 50          # GLiDE: request, thresholds, latency
 PYTHONPATH=src python eval/eval_profile_curator.py --runs 3      # memory curator
 PYTHONPATH=src python eval/eval_profile_coaching.py --runs 3     # restrictions gate
+PYTHONPATH=src python eval/eval_memory_pipeline.py --runs 3      # what gets saved, by kind
 ```
 
 ---
@@ -228,12 +233,15 @@ uv run pytest`. Never point tests at the production `DATABASE_URL`.
 
 ## Git
 
-- **Branches.** Work on a feature branch (`feat/<name>` or the spec's
-  `NNN-name`). `master` is the main branch and the PR target. `production` is
-  what gets deployed.
-- **Never commit, cherry-pick or push to `production` directly.** Ship only
-  through `scripts/push-to-production.sh` (or `/ship`), and only when asked to
-  in that turn. A plain "commit" or "push" means the feature branch.
+- **Branches.** `android-app` is the **production branch that will go live**.
+  All other branches (`feat/<name>`, `fix/<name>`, `NNN-name`, etc.) are
+  feature branches. Do all day-to-day work on a feature branch, never directly
+  on `android-app`. (`production` is the legacy deploy branch promoted by
+  `scripts/push-to-production.sh`.)
+- **Never commit, cherry-pick or push to `android-app` or `production`
+  directly** unless explicitly asked to promote/ship in that turn. A plain
+  "commit" or "push" always means the active feature branch. Ship to
+  `production` only through `scripts/push-to-production.sh` (or `/ship`).
 - **Commit messages** follow Conventional Commits: `type(scope): summary`, with
   types `feat`, `fix`, `test`, `docs`, `refactor`, `chore`. Write the summary in
   the imperative and keep it under about 72 characters. Add the spec task ID

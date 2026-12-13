@@ -15,18 +15,20 @@
     <string name="chat_quick_log_opened">Quick log opened</string>
 
     <!-- Chat: header, empty state, input bar -->
-    <string name="chat_coach_title">Coach</string>
+    <string name="chat_coach_title">Olli</string>
     <string name="chat_back_description">Back to home</string>
-    <string name="chat_empty_prompt">Tell me what you ate, in plain words.</string>
-    <string name="chat_suggestion_eggs">2 eggs and toast</string>
-    <string name="chat_suggestion_salad">Chicken salad for lunch</string>
-    <string name="chat_suggestion_protein_question">How much protein today?</string>
-    <string name="chat_suggestion_dinner_question">What should I eat tonight?</string>
-    <string name="chat_input_placeholder">Tell me what you ate…</string>
-    <string name="chat_mic_description">Record voice note</string>
+    <string name="chat_close_description">Close chat</string>
+    <string name="chat_online_description">Olli is ready</string>
+    <string name="chat_offline_status_description">Olli is offline</string>
+    <string name="chat_empty_prompt">Hey, what can I do for you?</string>
+    <string name="chat_input_placeholder">Message Olli…</string>
+    <string name="chat_talk_label">Talk</string>
+    <string name="chat_mic_description">Talk to Olli</string>
     <string name="chat_mic_unavailable_description">Voice input unavailable</string>
     <string name="chat_camera_description">Take photo</string>
     <string name="chat_attach_description">Attach photo</string>
+    <string name="chat_attach_menu_description">Add photo</string>
+    <string name="chat_attach_from_library">Choose from library</string>
     <string name="chat_send_description">Send</string>
     <string name="chat_finish_recording_description">Finish recording</string>
     <string name="chat_discard_recording_description">Discard recording</string>

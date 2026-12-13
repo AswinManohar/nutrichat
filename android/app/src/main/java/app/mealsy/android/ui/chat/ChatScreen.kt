@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -18,17 +19,19 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -37,12 +40,15 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -56,15 +62,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,10 +78,10 @@ import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mealsy.android.R
+import app.mealsy.android.design.components.CHAT_BUBBLE_TAIL_WIDTH
 import app.mealsy.android.design.components.ChatBubble
 import app.mealsy.android.design.components.ChatBubbleAuthor
-import app.mealsy.android.design.components.CircleIconButton
-import app.mealsy.android.design.components.FilterChipPill
+import app.mealsy.android.design.components.ChatBubbleTextStyle
 import app.mealsy.android.design.components.InkToast
 import app.mealsy.android.design.components.MarkdownText
 import app.mealsy.android.design.components.TagChip
@@ -83,7 +89,9 @@ import app.mealsy.android.design.components.TagTone
 import app.mealsy.android.design.components.TypingIndicator
 import app.mealsy.android.design.icons.MealsyIcons
 import app.mealsy.android.design.mascot.Olli
+import app.mealsy.android.design.mascot.OlliPose
 import app.mealsy.android.design.mascot.OlliSize
+import app.mealsy.android.design.theme.MealsyShapes
 import app.mealsy.android.design.theme.MealsyTheme
 import app.mealsy.android.design.theme.MealsyType
 import app.mealsy.android.design.theme.mealsyTween
@@ -98,22 +106,23 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/** Width reserved on the left of coach bubbles for the mini Olli avatar anchor. */
+private val COACH_AVATAR_GUTTER = 34.dp
+
 /**
- * The chat screen: header, inline transcript (including the confirmation
- * card as a first-class transcript entry), and input bar.
+ * The chat screen: floating Juno-style header pill, inline transcript with
+ * tailed bubbles and mini Olli anchoring (plus inline confirmation cards), and
+ * single-row floating pill composer.
  *
- * Laid out like a full-screen Claude conversation: `AppNav` hides the bottom
- * nav pill here, and the header's back button returns to Home. The today totals/goals header that used to live here
- * (`TodayHeader`) was retired — Home owns that display now and refreshes
- * itself via `TodayRefreshSignal` on `ON_RESUME`, so this screen no longer
- * needs its own refresh hook for it.
+ * `AppNav` hides the bottom nav pill here, and the header's close button
+ * returns to Home. Home owns the today totals/goals display and refreshes via
+ * `TodayRefreshSignal` on `ON_RESUME`.
  *
  * @param quickLog Whether this screen was opened via the Home FAB's
  *   "quick log" shortcut. When true, the message input requests focus and an
  *   [InkToast] confirms the shortcut for 2 seconds — both fire exactly once
- *   per screen instance (see [rememberSaveable] guard below), so a
- *   recomposition or configuration change doesn't replay them.
- * @param onBack Invoked by the header's back button; returns to Home.
+ *   per screen instance (see [rememberSaveable] guard below).
+ * @param onBack Invoked by the header's close button; returns to Home.
  */
 @Composable
 fun ChatScreen(
@@ -129,6 +138,7 @@ fun ChatScreen(
 
     var input by remember { mutableStateOf("") }
     var showCameraSheet by remember { mutableStateOf(false) }
+    var revealedTimestampIds by remember { mutableStateOf(emptySet<String>()) }
 
     val inputFocusRequester = remember { FocusRequester() }
     var quickLogConsumed by rememberSaveable { mutableStateOf(false) }
@@ -153,14 +163,10 @@ fun ChatScreen(
         }
     }
 
-    // POST_NOTIFICATIONS is requested contextually now (batch J: the settings
-    // reminder-toggle flow), not as a cold system dialog on first chat entry
-    // (#44) — that used to fire right when the user was trying to type their
-    // first meal, before they had any reason to want notifications.
     val context = LocalContext.current
 
     // Speech recognition is optional: when no recognizer is registered the
-    // idle mic stays in the layout, disabled ("Voice input unavailable").
+    // idle Talk pill stays in the layout, disabled ("Voice input unavailable").
     val recognizerAvailable = remember { SpeechRecognizer.isRecognitionAvailable(context) }
     var attachment by remember { mutableStateOf<Bitmap?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -215,11 +221,6 @@ fun ChatScreen(
 
     val colors = MealsyTheme.colors
     val listState = rememberLazyListState()
-    // The typing indicator is appended as a synthetic extra row (key
-    // "typing") after `messages` below, not as a `ChatMsg` — so when it's
-    // showing, the "last item" to scroll to is one past `messages.size - 1`,
-    // not `messages.size - 1` itself (#49: this used to leave the typing row
-    // sitting below the fold).
     val lastCardForScroll = messages.lastOrNull() as? ChatMsg.Card
     val showTypingRow = sending && lastCardForScroll?.state !is CardState.Swapping
     LaunchedEffect(messages.size, showTypingRow) {
@@ -229,34 +230,35 @@ fun ChatScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(colors.canvas)) {
-        // No bottom nav pill on this screen, so the composer only clears the
-        // keyboard (`imePadding()`) or, at rest, the system navigation bar.
-        // `imePadding()` consumes the overlapping inset, so the composer's
-        // `navigationBarsPadding()` adds nothing while the keyboard is open.
         Column(modifier = Modifier.fillMaxSize().imePadding()) {
-            ChatHeader(onBack = onBack)
+            ChatHeader(offline = offline, onBack = onBack)
 
             if (messages.isEmpty() && !sending) {
-                EmptyState(
-                    modifier = Modifier.weight(1f),
-                    onSuggestionTapped = { suggestion -> input = suggestion },
-                )
+                EmptyState(modifier = Modifier.weight(1f))
             } else {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding =
-                        androidx.compose.foundation.layout.PaddingValues(
-                            horizontal = 18.dp,
-                            vertical = 16.dp,
-                        ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 ) {
-                    items(messages, key = { it.id }) { msg ->
-                        val isLastOfRun = isLastOfAuthorRun(messages, msg)
+                    itemsIndexed(messages, key = { _, item -> item.id }) { index, msg ->
+                        val isFirstInRun = isFirstOfAuthorRun(messages, index)
+                        val isLastInRun = isLastOfAuthorRun(messages, index)
+                        val topGap =
+                            when {
+                                index == 0 -> 0.dp
+                                !isFirstInRun -> 4.dp
+                                else -> 16.dp
+                            }
+                        val rowModifier =
+                            if (msg is ChatMsg.Card) {
+                                Modifier.padding(top = topGap)
+                            } else {
+                                Modifier.padding(top = topGap).animateItem()
+                            }
                         ChatMessageRow(
                             msg = msg,
-                            timestamp = if (isLastOfRun) formatTimestamp(msg.timestampMillis) else null,
+                            timestamp = formatTimestamp(msg.timestampMillis),
                             sending = sending,
                             savingMeal = savingMeal,
                             onEditQty = viewModel::editQty,
@@ -272,18 +274,26 @@ fun ChatScreen(
                             onCancel = viewModel::cancel,
                             onSaveAsMyMeal = viewModel::onSaveAsMyMeal,
                             onFeedback = viewModel::submitFeedback,
-                            // #49: no LazyColumn in the app used
-                            // `animateItem()`, so a removal/undo/merge made
-                            // every row below it pop to its new position
-                            // instead of sliding.
-                            modifier = Modifier.animateItem(),
+                            isFirstInRun = isFirstInRun,
+                            isLastInRun = isLastInRun,
+                            showTimestamp = msg.id in revealedTimestampIds,
+                            onToggleTimestamp = {
+                                revealedTimestampIds =
+                                    if (msg.id in revealedTimestampIds) {
+                                        revealedTimestampIds - msg.id
+                                    } else {
+                                        revealedTimestampIds + msg.id
+                                    }
+                            },
+                            modifier = rowModifier,
                         )
                     }
                     if (showTypingRow) {
                         item(key = "typing") {
-                            Row(modifier = Modifier.fillMaxWidth().animateItem()) {
-                                TypingIndicator()
-                            }
+                            val topGap = if (messages.isEmpty()) 0.dp else 16.dp
+                            TypingRow(
+                                modifier = Modifier.padding(top = topGap).animateItem(),
+                            )
                         }
                     }
                 }
@@ -337,7 +347,7 @@ fun ChatScreen(
         }
 
         Column(
-            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 128.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             InkToast(text = stringResource(R.string.chat_quick_log_opened), visible = showQuickLogToast)
@@ -366,25 +376,40 @@ fun ChatScreen(
     }
 }
 
-/** True when [msg] is the last message in its consecutive run of same-author messages. */
-private fun isLastOfAuthorRun(
+/** True when the entry at [index] opens a new consecutive author bubble run. */
+private fun isFirstOfAuthorRun(
     messages: List<ChatMsg>,
-    msg: ChatMsg,
+    index: Int,
 ): Boolean {
-    val index = messages.indexOfFirst { it.id == msg.id }
-    if (index == messages.lastIndex) return true
-    val next = messages[index + 1]
-    return authorKeyOf(msg) != authorKeyOf(next)
+    if (index <= 0) return true
+    return authorRunKeyOf(messages[index]) != authorRunKeyOf(messages[index - 1])
 }
 
-/** Groups messages by "side" for the purposes of run-based timestamp placement. */
-private fun authorKeyOf(msg: ChatMsg): String =
+/** True when the entry at [index] closes its consecutive author bubble run. */
+private fun isLastOfAuthorRun(
+    messages: List<ChatMsg>,
+    index: Int,
+): Boolean {
+    if (index >= messages.lastIndex) return true
+    return authorRunKeyOf(messages[index]) != authorRunKeyOf(messages[index + 1])
+}
+
+/**
+ * Groups consecutive messages into bubble runs. Interactive confirm cards,
+ * collapsed card notices, and upgrade banners each get a unique key so they
+ * never visually fuse with adjacent chat bubbles.
+ */
+private fun authorRunKeyOf(msg: ChatMsg): String =
     when (msg) {
-        is ChatMsg.User -> "user"
-        is ChatMsg.Photo -> "user"
+        is ChatMsg.User, is ChatMsg.Photo -> "user"
         is ChatMsg.Coach -> "coach"
-        is ChatMsg.UpgradeNotice -> "coach"
-        is ChatMsg.Card -> "coach"
+        is ChatMsg.Card ->
+            when (msg.state) {
+                is CardState.Logged -> "coach"
+                is CardState.Active, is CardState.Swapping -> "card:${msg.id}"
+                is CardState.NotLogged, is CardState.Discarded -> "collapsed:${msg.id}"
+            }
+        is ChatMsg.UpgradeNotice -> "notice:${msg.id}"
     }
 
 private fun formatTimestamp(epochMillis: Long): String {
@@ -393,13 +418,23 @@ private fun formatTimestamp(epochMillis: Long): String {
 }
 
 /**
- * The chat header, Claude-style: a back button on the left, Olli + "Coach"
- * centred, and an equal-width spacer on the right so the title stays centred.
- * No divider — the transcript scrolls straight up under it.
+ * Juno-inspired floating chat header: a centered capsule pill carrying Olli,
+ * a live status dot (`olive` online — the screen's single olive element — or
+ * `inactive` offline), and "Olli", paired with a circular close button on the
+ * right and a matching spacer on the left so the pill stays centered.
  */
 @Composable
-private fun ChatHeader(onBack: () -> Unit) {
+internal fun ChatHeader(
+    offline: Boolean = false,
+    onBack: () -> Unit,
+) {
     val colors = MealsyTheme.colors
+    val closeDesc = stringResource(R.string.chat_close_description)
+    val statusDesc =
+        stringResource(
+            if (offline) R.string.chat_offline_status_description else R.string.chat_online_description,
+        )
+
     Row(
         modifier =
             Modifier
@@ -408,73 +443,73 @@ private fun ChatHeader(onBack: () -> Unit) {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircleIconButton(
-            icon = MealsyIcons.ChevronLeft,
-            contentDescription = stringResource(R.string.chat_back_description),
-            onClick = onBack,
-            size = 40.dp,
-        )
-        Row(
+        Spacer(modifier = Modifier.size(44.dp))
+        Box(
             modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
+            contentAlignment = Alignment.Center,
         ) {
-            Olli(size = OlliSize.Header, bob = true)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = stringResource(R.string.chat_coach_title),
-                style = MealsyType.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
-                color = colors.ink,
-            )
+            Surface(
+                shape = MealsyShapes.pill,
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.hairline),
+            ) {
+                Row(
+                    modifier =
+                        Modifier
+                            .heightIn(min = 44.dp)
+                            .padding(start = 10.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.width(30.dp).heightIn(min = 34.dp)) {
+                        Olli(
+                            size = OlliSize.Header,
+                            bob = false,
+                            pose = OlliPose.Wave,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                        Box(
+                            modifier =
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(11.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surface)
+                                    .padding(2.dp)
+                                    .clip(CircleShape)
+                                    .background(if (offline) colors.inactive else colors.olive)
+                                    .semantics { contentDescription = statusDesc },
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.chat_coach_title),
+                        style = MealsyType.section.copy(fontSize = 18.sp),
+                        color = colors.ink,
+                    )
+                }
+            }
         }
-        Spacer(modifier = Modifier.width(40.dp))
-    }
-}
-
-/**
- * The empty-transcript state: mascot, prompt copy, and suggestion chips.
- *
- * `internal` (rather than `private`) so [app.mealsy.android.ui.chat.ChatScreenGoldenTest]
- * can capture it directly without a ViewModel.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun EmptyState(
-    modifier: Modifier = Modifier,
-    onSuggestionTapped: (String) -> Unit,
-) {
-    val colors = MealsyTheme.colors
-    val suggestions =
-        listOf(
-            stringResource(R.string.chat_suggestion_eggs),
-            stringResource(R.string.chat_suggestion_salad),
-            stringResource(R.string.chat_suggestion_protein_question),
-            stringResource(R.string.chat_suggestion_dinner_question),
-        )
-    Column(
-        modifier = modifier.fillMaxWidth().padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Olli(size = OlliSize.Done, bob = true)
-        Text(
-            text = stringResource(R.string.chat_empty_prompt),
-            style = MealsyType.body,
-            color = colors.ink,
-            modifier = Modifier.padding(top = 16.dp, bottom = 20.dp),
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            // 12dp so the 48dp touch targets of adjacent rows don't overlap
-            // (#48 item 6).
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth(),
+        Surface(
+            modifier =
+                Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onBack)
+                    .semantics {
+                        contentDescription = closeDesc
+                        role = Role.Button
+                    },
+            shape = CircleShape,
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.hairline),
         ) {
-            suggestions.forEach { suggestion ->
-                FilterChipPill(
-                    text = suggestion,
-                    selected = false,
-                    onClick = { onSuggestionTapped(suggestion) },
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = MealsyIcons.Close,
+                    contentDescription = null,
+                    tint = colors.ink,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
@@ -482,9 +517,59 @@ internal fun EmptyState(
 }
 
 /**
+ * The coach typing row: mini Olli anchored at bottom-left beside the tailed
+ * [TypingIndicator] bubble.
+ */
+@Composable
+internal fun TypingRow(modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        Box(
+            modifier = Modifier.width(COACH_AVATAR_GUTTER),
+            contentAlignment = Alignment.BottomStart,
+        ) {
+            Olli(
+                size = OlliSize.Bubble,
+                bob = false,
+                pose = OlliPose.Thinking,
+                modifier = Modifier.padding(bottom = 2.dp),
+            )
+        }
+        TypingIndicator()
+    }
+}
+
+/**
+ * The empty-transcript state: mascot and a simple open-ended greeting, with no
+ * example chips since Mealsy handles meals, symptoms, and broader coaching.
+ *
+ * `internal` (rather than `private`) so [ChatScreenGoldenTest] can capture it
+ * directly without a ViewModel.
+ */
+@Composable
+internal fun EmptyState(modifier: Modifier = Modifier) {
+    val colors = MealsyTheme.colors
+    Column(
+        modifier = modifier.fillMaxWidth().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Olli(size = OlliSize.Done, bob = false, pose = OlliPose.Wave)
+        Text(
+            text = stringResource(R.string.chat_empty_prompt),
+            style = ChatBubbleTextStyle,
+            color = colors.ink,
+            modifier = Modifier.padding(top = 16.dp),
+        )
+    }
+}
+
+/**
  * Renders one transcript entry. `internal` (rather than `private`) so
- * [app.mealsy.android.ui.chat.ChatScreenGoldenTest] can capture individual
- * message states directly, without a ViewModel or network.
+ * [ChatScreenGoldenTest] can capture individual message states directly,
+ * without a ViewModel or network.
  */
 @Composable
 internal fun ChatMessageRow(
@@ -506,14 +591,36 @@ internal fun ChatMessageRow(
     onSaveAsMyMeal: (String) -> Unit,
     onFeedback: (String, Int) -> Unit,
     modifier: Modifier = Modifier,
+    isFirstInRun: Boolean = true,
+    isLastInRun: Boolean = true,
+    showTimestamp: Boolean = false,
+    onToggleTimestamp: () -> Unit = {},
 ) {
     val colors = MealsyTheme.colors
     Box(modifier = modifier) {
         when (msg) {
-            is ChatMsg.User -> ChatBubble(text = msg.text, author = ChatBubbleAuthor.User, timestamp = timestamp)
+            is ChatMsg.User ->
+                Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                    ChatBubble(
+                        text = msg.text,
+                        author = ChatBubbleAuthor.User,
+                        showTail = isLastInRun,
+                        isFirstInRun = isFirstInRun,
+                        maxWidthFraction = 0.78f,
+                        onClick = onToggleTimestamp,
+                    )
+                    RevealableTimestamp(
+                        timestamp = timestamp,
+                        visible = showTimestamp,
+                        modifier = Modifier.padding(end = CHAT_BUBBLE_TAIL_WIDTH + 4.dp),
+                    )
+                }
 
             is ChatMsg.Photo ->
-                Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(end = CHAT_BUBBLE_TAIL_WIDTH),
+                    horizontalAlignment = Alignment.End,
+                ) {
                     Image(
                         bitmap = msg.bitmap.asImageBitmap(),
                         contentDescription = stringResource(R.string.chat_photo_description),
@@ -521,41 +628,54 @@ internal fun ChatMessageRow(
                         modifier =
                             Modifier
                                 .widthIn(max = 220.dp)
-                                .clip(RoundedCornerShape(18.dp)),
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable(onClick = onToggleTimestamp),
                     )
-                    if (timestamp != null) {
-                        Text(
-                            text = timestamp,
-                            style = MealsyType.label.copy(fontSize = 11.sp),
-                            color = colors.inactive,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
+                    RevealableTimestamp(
+                        timestamp = timestamp,
+                        visible = showTimestamp,
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
                 }
 
             is ChatMsg.Coach ->
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    CoachReply(text = msg.text, tags = msg.tags, timestamp = timestamp)
-                    if (msg.responseId != null) {
-                        Row(
-                            modifier = Modifier.padding(start = 4.dp, top = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            FeedbackGlyph(
-                                glyph = "↑",
-                                selected = msg.feedback == 1,
-                                contentDescription = stringResource(R.string.chat_thumb_up_description),
-                                onClick = { onFeedback(msg.id, 1) },
-                            )
-                            FeedbackGlyph(
-                                glyph = "↓",
-                                selected = msg.feedback == -1,
-                                contentDescription = stringResource(R.string.chat_thumb_down_description),
-                                onClick = { onFeedback(msg.id, -1) },
-                            )
-                        }
-                    }
-                }
+                CoachBubbleGroup(
+                    text = msg.text,
+                    tags = msg.tags,
+                    timestamp = timestamp,
+                    showTimestamp = showTimestamp,
+                    isFirstInRun = isFirstInRun,
+                    isLastInRun = isLastInRun,
+                    onToggleTimestamp = onToggleTimestamp,
+                    feedbackRow =
+                        if (msg.responseId != null) {
+                            {
+                                Row(
+                                    modifier =
+                                        Modifier.padding(
+                                            start = COACH_AVATAR_GUTTER + CHAT_BUBBLE_TAIL_WIDTH + 4.dp,
+                                            top = 2.dp,
+                                        ),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    FeedbackGlyph(
+                                        glyph = "↑",
+                                        selected = msg.feedback == 1,
+                                        contentDescription = stringResource(R.string.chat_thumb_up_description),
+                                        onClick = { onFeedback(msg.id, 1) },
+                                    )
+                                    FeedbackGlyph(
+                                        glyph = "↓",
+                                        selected = msg.feedback == -1,
+                                        contentDescription = stringResource(R.string.chat_thumb_down_description),
+                                        onClick = { onFeedback(msg.id, -1) },
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                )
 
             is ChatMsg.UpgradeNotice ->
                 Surface(
@@ -571,15 +691,6 @@ internal fun ChatMessageRow(
                 }
 
             is ChatMsg.Card -> {
-                // #49 item 3: the Active/Swapping card <-> collapsed-bubble swap
-                // used to be a plain `when`, so the ~1,500px card vanished and
-                // the small bubble popped in on the same frame, jumping
-                // everything below it. AnimatedContent cross-fades + grows/
-                // shrinks between the two shapes instead. `contentKey` groups
-                // Active and Swapping together so an in-place edit (portion,
-                // qty, a swap round-tripping) never replays this transition —
-                // only an actual category change (into/out of "still
-                // interactive") does.
                 val cardMotionMs = motionDurationMs(220)
                 AnimatedContent(
                     targetState = msg.state,
@@ -592,11 +703,6 @@ internal fun ChatMessageRow(
                 ) { state ->
                     when (state) {
                         is CardState.Active, is CardState.Swapping -> {
-                            // Alias the row's callback lambdas under distinct names before
-                            // building the anonymous ConfirmCardCallbacks below — inside
-                            // that object's member bodies, an unqualified name matching a
-                            // member (e.g. `onRemoveItem`) resolves to the member itself
-                            // (infinite self-recursion), not the captured outer lambda.
                             val doSetMealType = onSetMealType
                             val doSetPortion = onSetPortion
                             val doEditQty = onEditQty
@@ -655,33 +761,141 @@ internal fun ChatMessageRow(
                                     busy = sending,
                                     swapping = state is CardState.Swapping,
                                     savingMeal = savingMeal,
-                                    timestamp = timestamp,
+                                    timestamp = if (showTimestamp) timestamp else null,
                                     modifier = highlightModifier,
                                 )
                             }
                         }
                         is CardState.Logged ->
-                            CoachReply(
+                            CoachBubbleGroup(
                                 text = stringResource(R.string.chat_card_logged, state.label, state.kcal),
                                 tags = emptyList(),
                                 timestamp = timestamp,
+                                showTimestamp = showTimestamp,
+                                isFirstInRun = isFirstInRun,
+                                isLastInRun = isLastInRun,
+                                onToggleTimestamp = onToggleTimestamp,
                             )
                         is CardState.NotLogged ->
                             CollapsedCardLine(
                                 text = stringResource(R.string.chat_card_not_logged),
                                 strikethrough = true,
-                                timestamp = timestamp,
+                                timestamp = if (showTimestamp) timestamp else null,
                             )
                         is CardState.Discarded ->
                             CollapsedCardLine(
                                 text = stringResource(R.string.chat_card_discarded),
                                 strikethrough = false,
-                                timestamp = timestamp,
+                                timestamp = if (showTimestamp) timestamp else null,
                             )
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * Renders a coach message as one or more stacked Juno-style bubbles with mini
+ * Olli anchored at bottom-left of the final bubble in the run, optional macro
+ * [TagChip]s inside the final bubble, tap-to-reveal timestamp, and optional
+ * thumbs feedback underneath.
+ */
+@Composable
+private fun CoachBubbleGroup(
+    text: String,
+    tags: List<MacroTag>,
+    timestamp: String?,
+    showTimestamp: Boolean,
+    isFirstInRun: Boolean,
+    isLastInRun: Boolean,
+    onToggleTimestamp: () -> Unit,
+    feedbackRow: (@Composable () -> Unit)? = null,
+) {
+    val colors = MealsyTheme.colors
+    val segments = remember(text) { splitCoachBubbles(text) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Box(
+                modifier = Modifier.width(COACH_AVATAR_GUTTER),
+                contentAlignment = Alignment.BottomStart,
+            ) {
+                if (isLastInRun) {
+                    Olli(
+                        size = OlliSize.Bubble,
+                        bob = false,
+                        pose = OlliPose.Idle,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                segments.forEachIndexed { idx, segment ->
+                    val segFirst = idx == 0 && isFirstInRun
+                    val segLast = idx == segments.lastIndex
+                    ChatBubble(
+                        author = ChatBubbleAuthor.Coach,
+                        showTail = segLast && isLastInRun,
+                        isFirstInRun = segFirst,
+                        maxWidthFraction = 0.88f,
+                        onClick = onToggleTimestamp,
+                        tags =
+                            if (segLast && tags.isNotEmpty()) {
+                                {
+                                    tags.forEach { tag ->
+                                        TagChip(text = tag.text, tone = tag.tone.toTagTone())
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                    ) {
+                        MarkdownText(
+                            markdown = segment,
+                            style = ChatBubbleTextStyle,
+                            color = colors.ink,
+                        )
+                    }
+                }
+            }
+        }
+        RevealableTimestamp(
+            timestamp = timestamp,
+            visible = showTimestamp,
+            modifier = Modifier.padding(start = COACH_AVATAR_GUTTER + CHAT_BUBBLE_TAIL_WIDTH + 4.dp),
+        )
+        feedbackRow?.invoke()
+    }
+}
+
+/** Smoothly reveals or hides a bubble's tabular timestamp when the user taps it. */
+@Composable
+private fun RevealableTimestamp(
+    timestamp: String?,
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (timestamp == null) return
+    val colors = MealsyTheme.colors
+    val durationMs = motionDurationMs(150)
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(durationMs)) + expandVertically(tween(durationMs)),
+        exit = fadeOut(tween(durationMs)) + shrinkVertically(tween(durationMs)),
+    ) {
+        Text(
+            text = timestamp,
+            style = MealsyType.label.copy(fontSize = 11.sp),
+            color = colors.inactive,
+            modifier = modifier.padding(top = 4.dp),
+        )
     }
 }
 
@@ -693,7 +907,6 @@ private fun CardState.isInteractive(): Boolean = this is CardState.Active || thi
  * -> transparent) whenever [changeKey] changes after the first composition —
  * a merge (a new user message folded into this card) or a candidate
  * swap/re-describe landing. Respects [LocalReducedMotion] via [mealsyTween].
- * Self-contained per #49 item 3's brief: no shared component change needed.
  */
 @Composable
 private fun HighlightOnChange(
@@ -721,46 +934,9 @@ private fun HighlightOnChange(
 }
 
 /**
- * Renders a coach reply the way Claude renders its own: Markdown body as
- * plain full-width text on the canvas, no bubble, so long answers read like
- * a document rather than a chat balloon. Only the user's messages keep a
- * bubble.
- */
-@Composable
-private fun CoachReply(
-    text: String,
-    tags: List<MacroTag>,
-    timestamp: String?,
-) {
-    val colors = MealsyTheme.colors
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-        MarkdownText(markdown = text, color = colors.ink)
-        if (tags.isNotEmpty()) {
-            Row(
-                modifier = Modifier.padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                tags.forEach { tag ->
-                    TagChip(text = tag.text, tone = tag.tone.toTagTone())
-                }
-            }
-        }
-        if (timestamp != null) {
-            Text(
-                text = timestamp,
-                style = MealsyType.label.copy(fontSize = 11.sp),
-                color = colors.inactive,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-    }
-}
-
-/**
  * A muted, one-line collapsed record of a card that is no longer
  * interactive: `Not logged` (with strikethrough) or `Discarded — nothing
- * logged.`. [CardState.Logged] renders as a normal [ChatBubble] instead,
- * since it carries a real coach reply and macro tags.
+ * logged.`. [CardState.Logged] renders via [CoachBubbleGroup] instead.
  */
 @Composable
 private fun CollapsedCardLine(
@@ -769,7 +945,10 @@ private fun CollapsedCardLine(
     timestamp: String?,
 ) {
     val colors = MealsyTheme.colors
-    Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(start = COACH_AVATAR_GUTTER + CHAT_BUBBLE_TAIL_WIDTH + 4.dp),
+        horizontalAlignment = Alignment.Start,
+    ) {
         Text(
             text = text,
             style =

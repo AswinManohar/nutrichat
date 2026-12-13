@@ -24,39 +24,19 @@ import androidx.compose.ui.unit.dp
 import app.mealsy.android.design.theme.MealsyTheme
 
 /**
- * Converts a `<circle cx cy r>` primitive from the design handoff's inline
- * SVGs into an equivalent two-arc path string, since [PathParser] only
- * understands path syntax.
+ * Converts a `<circle cx cy r>` primitive into an equivalent two-arc path
+ * string with explicit whitespace between arc flags and coordinates so
+ * Compose's [PathParser] never mis-tokenizes flag-adjacent digits.
  */
 private fun circlePath(
     cx: Float,
     cy: Float,
     r: Float,
-): String = "M${cx - r} ${cy}A$r $r 0 1 0 ${cx + r} ${cy}A$r $r 0 1 0 ${cx - r} $cy Z"
-
-/**
- * Converts a `<rect x y width height rx>` primitive from the design
- * handoff's inline SVGs into an equivalent rounded-rectangle path string.
- */
-private fun roundedRectPath(
-    x: Float,
-    y: Float,
-    w: Float,
-    h: Float,
-    rx: Float,
-): String {
-    val right = x + w
-    val bottom = y + h
-    return "M${x + rx} $y" +
-        "H${right - rx}A$rx $rx 0 0 1 $right ${y + rx}" +
-        "V${bottom - rx}A$rx $rx 0 0 1 ${right - rx} $bottom" +
-        "H${x + rx}A$rx $rx 0 0 1 $x ${bottom - rx}" +
-        "V${y + rx}A$rx $rx 0 0 1 ${x + rx} $y Z"
-}
+): String = "M${cx - r} $cy A$r $r 0 1 0 ${cx + r} $cy A$r $r 0 1 0 ${cx - r} $cy Z"
 
 /**
  * Builds a 24x24 stroked line icon from one or more SVG path strings, using
- * Mealsy's line-icon spec: 2dp stroke, round caps and joins, nominal
+ * Mealsy's warm line-icon spec: 2dp stroke, round caps and joins, nominal
  * [Color.Black] tint that callers override via `Icon(tint = ...)`.
  */
 private fun strokedIcon(
@@ -84,7 +64,7 @@ private fun strokedIcon(
 
 /**
  * Builds a 24x24 filled icon (used only for [MealsyIcons.Sparkle], which the
- * handoff renders as a solid shape rather than a stroked outline).
+ * design renders as a solid organic shape rather than a stroked outline).
  */
 private fun filledIcon(
     name: String,
@@ -129,208 +109,228 @@ private fun squiggleIcon(): ImageVector =
     }.build()
 
 /**
- * The Mealsy icon set: a 24-grid, 1.8-2dp stroked line style (round caps and
- * joins), recreated from the inline SVG `<path>`/`<circle>`/`<rect>` data in
- * `android/design-handoff/Mealsy Design System.html` and
- * `Meal Confirm Card.html`.
+ * The Mealsy icon set: a cohesive 24-grid, 2dp stroked line family (round caps
+ * and joins, warm rounded Bézier silhouettes matching the food-category icons).
  *
- * Every icon is exposed as a lazily-built [ImageVector] with a nominal
- * [Color.Black] tint — callers must supply the real color via
- * `Icon(imageVector = ..., tint = ...)`. [Sparkle] is the one exception: the
- * handoff renders it filled, not stroked.
+ * Every path avoids concatenated SVG arc flags (preferring explicit cubic
+ * Béziers or space-separated arcs) so Android Compose's [PathParser] renders
+ * every curve faithfully. Every icon uses a nominal [Color.Black] tint —
+ * callers supply the real token color via `Icon(imageVector = ..., tint = ...)`.
+ * [Sparkle] is the single filled icon in the set.
  *
- * Corrections made against the HTML while building this set (see the T4
- * report for details): the icon used for the bottom nav's "Meals" tab in the
- * design's own example markup is actually the [BowlBars] variant (bowl +
- * three bars), not the plain [Bowl] shape from the component-library
- * swatch — both are kept since the task spec calls for both names. No
- * `<svg>` for a gear/settings icon or an "X remove" icon exists anywhere in
- * the handoff bundle (the confirm card's remove control is a literal "×"
- * text glyph, not an SVG); [Gear] and [Close] were built from the task's
- * fallback specs instead of extracted paths — flag these two if a
- * pixel-authoritative gear/close ever turns up in a future handoff drop.
- *
- * Icon accessors below follow the same PascalCase-property convention as
- * `androidx.compose.material.icons.Icons` (e.g. `Icons.Filled.Home`) —
- * ktlint has no built-in exception for this (unlike `@Composable`
- * functions), so it is suppressed per-object rather than disabling the rule
- * project-wide.
+ * Icon accessors follow the PascalCase-property convention of
+ * `androidx.compose.material.icons.Icons`, so ktlint's property-naming rule is
+ * suppressed on this object.
  */
 @Suppress("ktlint:standard:property-naming")
 object MealsyIcons {
     private var _home: ImageVector? = null
 
-    /** Bottom nav "Home" tab. */
+    /** Bottom nav "Home" tab: cozy cottage with curved roof peak and arched doorway. */
     val Home: ImageVector
         get() =
             _home ?: strokedIcon(
                 name = "Home",
-                strokeWidth = 1.8f,
-                pathData = arrayOf("M4 11l8-7 8 7v8a1 1 0 01-1 1h-4v-6h-6v6H5a1 1 0 01-1-1z"),
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M3.5 10.6 L10.7 4.4 C11.45 3.75 12.55 3.75 13.3 4.4 L20.5 10.6",
+                        "M5.5 9.2 V18 C5.5 19.38 6.62 20.5 8 20.5 H16 C17.38 20.5 18.5 19.38 18.5 18 V9.2",
+                        "M9.75 20.5 V15.25 C9.75 14.01 10.76 13 12 13 C13.24 13 14.25 14.01 14.25 15.25 V20.5",
+                    ),
             ).also { _home = it }
 
     private var _bowl: ImageVector? = null
 
-    /** Bottom nav "Meals" tab (plain bowl, component-library swatch variant). */
+    /** Saved-meal / confirm-card bowl icon: softly rounded bowl with subtle base foot. */
     val Bowl: ImageVector
         get() =
             _bowl ?: strokedIcon(
                 name = "Bowl",
-                strokeWidth = 1.8f,
-                // Written with an explicit space between the two arc flags and
-                // the endpoint coordinates ("0 0 16 0" not "0016 0") because
-                // Compose's PathParser cannot reliably split a concatenated
-                // flag+coordinate run when neither flag is followed by a sign
-                // character - it previously mis-tokenized this arc, rendering
-                // the bowl as disconnected dots instead of a closed curve.
-                pathData = arrayOf("M4 12a8 8 0 0 0 16 0z"),
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M3.8 11 H20.2 C20.2 15.9 16.6 19.4 12 19.4 C7.4 19.4 3.8 15.9 3.8 11 Z",
+                        "M8.8 19.4 H15.2",
+                    ),
             ).also { _bowl = it }
 
     private var _bowlBars: ImageVector? = null
 
-    /**
-     * Nutrition/meal variant: bowl with three food bars. Used for list-row
-     * meal-type icons and as the nav example's actual "Meals" glyph.
-     */
+    /** Bottom nav "Meals" tab: warm meal bowl with three softly curving steam wisps. */
     val BowlBars: ImageVector
         get() =
             _bowlBars ?: strokedIcon(
                 name = "BowlBars",
-                strokeWidth = 1.8f,
-                pathData = arrayOf("M4 12a8 8 0 0 0 16 0z", "M8 12V7", "M12 12V4", "M16 12V9"),
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M4.2 12.4 H19.8 C19.8 16.9 16.4 20 12 20 C7.6 20 4.2 16.9 4.2 12.4 Z",
+                        "M8.2 9.2 C7.7 8 8.7 7 8.2 5.8",
+                        "M12 9 C11.5 7.6 12.5 6.4 12 4.8",
+                        "M15.8 9.2 C15.3 8 16.3 7 15.8 5.8",
+                    ),
             ).also { _bowlBars = it }
 
     private var _breakfast: ImageVector? = null
 
-    /** Home "Today's meals" row icon for breakfast: a stroked sun/circle. */
+    /** Meal-type icon for breakfast: warm morning sunrise over a gentle horizon. */
     val Breakfast: ImageVector
         get() =
             _breakfast ?: strokedIcon(
                 name = "Breakfast",
-                pathData = arrayOf(circlePath(cx = 12f, cy = 13f, r = 6f), "M12 7V4M8 4h8"),
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M3.5 17.2 H20.5",
+                        "M7 17.2 C7 14.33 9.24 12 12 12 C14.76 12 17 14.33 17 17.2",
+                        "M12 6 V8.5",
+                        "M6.3 8.5 L8 10.2",
+                        "M17.7 8.5 L16 10.2",
+                    ),
             ).also { _breakfast = it }
 
     private var _lunch: ImageVector? = null
 
-    /** Home "Today's meals" row icon for lunch: a stroked bowl with a fork. */
+    /** Meal-type icon for lunch: cozy bowl with angled chopsticks tucked in. */
     val Lunch: ImageVector
         get() =
             _lunch ?: strokedIcon(
                 name = "Lunch",
-                pathData = arrayOf("M4 13a8 8 0 0 0 16 0z", "M12 13V6"),
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M4.2 12.5 H19.8 C19.8 16.8 16.4 20 12 20 C7.6 20 4.2 16.8 4.2 12.5 Z",
+                        "M14.5 12.5 L17.8 5.2",
+                        "M11.2 12.5 L13.4 6.2",
+                    ),
             ).also { _lunch = it }
 
     private var _dinner: ImageVector? = null
 
-    /**
-     * Home "Today's meals" row icon for dinner: a stroked droplet/cloche.
-     * Rebuilt from the design's `S` (smooth-curve) command as an equivalent
-     * explicit `C` cubic with fully space-separated arc flags, since
-     * Compose's [PathParser] mis-tokenizes flag-adjacent digit runs (see the
-     * [Bowl] fix above) and dropped most of this path down to a sliver when
-     * transcribed with the handoff's compact syntax.
-     */
+    /** Meal-type icon for dinner: covered dinner cloche dome on a platter. */
     val Dinner: ImageVector
         get() =
             _dinner ?: strokedIcon(
                 name = "Dinner",
+                strokeWidth = 2f,
                 pathData =
                     arrayOf(
-                        "M12 3a7 7 0 0 1 7 7c0 5 -7 11 -7 11c0 0 -7 -6 -7 -11a7 7 0 0 1 7 -7z",
+                        "M3.5 17.5 H20.5",
+                        "M5 17.5 C5 12.53 8.13 9 12 9 C15.87 9 19 12.53 19 17.5",
+                        "M12 9 V6.8",
+                        "M10.4 6.5 H13.6",
                     ),
             ).also { _dinner = it }
 
     private var _snack: ImageVector? = null
 
-    /** Home "Today's meals" row icon for snacks: a stroked crescent. */
+    /** Meal-type icon for snacks: plump, smooth crescent moon. */
     val Snack: ImageVector
         get() =
             _snack ?: strokedIcon(
                 name = "Snack",
-                pathData = arrayOf("M17 4a7 7 0 1 1 -9 9a8 8 0 0 0 9 -9z"),
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M18.2 14.8 C16.9 17.9 13.4 19.6 10.1 18.7 C6.5 17.7 4.4 14.0 5.4 10.4 " +
+                            "C6.1 7.8 8.2 5.9 10.8 5.3 C9.4 7.7 9.7 10.8 11.7 12.8 " +
+                            "C13.5 14.6 16.0 15.3 18.2 14.8 Z",
+                    ),
             ).also { _snack = it }
 
     private var _lineChart: ImageVector? = null
 
-    /** Bottom nav "Trends" tab. */
+    /** Bottom nav "Trends" tab: softly rounded L-axis with smooth rising curve and arrowhead. */
     val LineChart: ImageVector
         get() =
             _lineChart ?: strokedIcon(
                 name = "LineChart",
-                strokeWidth = 1.8f,
-                pathData = arrayOf("M4 20l5-7 4 3 7-12"),
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M4.5 5 V16.5 C4.5 18.16 5.84 19.5 7.5 19.5 H19.5",
+                        "M8 15 L11.1 11.4 C11.55 10.9 12.3 10.9 12.75 11.4 L14.0 12.8 " +
+                            "C14.45 13.3 15.2 13.25 15.6 12.7 L19.1 7.6",
+                        "M16.2 7.4 H19.4 V10.6",
+                    ),
             ).also { _lineChart = it }
 
     private var _chat: ImageVector? = null
 
-    /** Bottom nav "Chat" tab. */
+    /** Bottom nav "Chat" tab: pillowy rounded speech bubble with curved bottom-left tail. */
     val Chat: ImageVector
         get() =
             _chat ?: strokedIcon(
                 name = "Chat",
-                strokeWidth = 1.8f,
-                pathData = arrayOf("M4 7a3 3 0 013-3h10a3 3 0 013 3v6a3 3 0 01-3 3H9l-5 4z"),
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M5 18.8 L5.6 15.6 C4.45 14.45 3.75 12.95 3.75 11.3 " +
+                            "C3.75 7.6 7.44 4.75 12 4.75 C16.56 4.75 20.25 7.6 20.25 11.3 " +
+                            "C20.25 15.0 16.56 17.85 12 17.85 C10.75 17.85 9.55 17.63 8.48 17.24 " +
+                            "L5 18.8 Z",
+                    ),
             ).also { _chat = it }
 
     private var _plus: ImageVector? = null
 
-    /** FAB "log a meal" glyph. */
+    /** FAB "log a meal" glyph (Option A: bold, optically balanced warm plus). */
     val Plus: ImageVector
         get() =
             _plus ?: strokedIcon(
                 name = "Plus",
-                strokeWidth = 2.2f,
-                pathData = arrayOf("M12 5v14", "M5 12h14"),
+                strokeWidth = 2.5f,
+                pathData = arrayOf("M12 5.5 V18.5", "M5.5 12 H18.5"),
             ).also { _plus = it }
 
     private var _chevronRight: ImageVector? = null
 
-    /** List-row disclosure chevron. */
+    /** List-row disclosure chevron with softened apex. */
     val ChevronRight: ImageVector
         get() =
             _chevronRight ?: strokedIcon(
                 name = "ChevronRight",
-                pathData = arrayOf("M9 5l7 7-7 7"),
+                strokeWidth = 2f,
+                pathData = arrayOf("M9.5 6.5 L14.6 11.55 C14.85 11.8 14.85 12.2 14.6 12.45 L9.5 17.5"),
             ).also { _chevronRight = it }
 
     private var _chevronLeft: ImageVector? = null
 
-    /** Circular back button. */
+    /** Circular back button chevron with softened apex. */
     val ChevronLeft: ImageVector
         get() =
             _chevronLeft ?: strokedIcon(
                 name = "ChevronLeft",
-                pathData = arrayOf("M15 5l-7 7 7 7"),
+                strokeWidth = 2f,
+                pathData = arrayOf("M14.5 6.5 L9.4 11.55 C9.15 11.8 9.15 12.2 9.4 12.45 L14.5 17.5"),
             ).also { _chevronLeft = it }
 
     private var _check: ImageVector? = null
 
-    /** Toggles, toasts, selection cards. */
+    /** Toggles, toasts, selection cards: rounded-bend checkmark. */
     val Check: ImageVector
         get() =
             _check ?: strokedIcon(
                 name = "Check",
                 strokeWidth = 2.4f,
-                pathData = arrayOf("M4 12l5 5L20 7"),
+                pathData = arrayOf("M5 12.5 L9.4 16.9 C9.8 17.3 10.45 17.3 10.85 16.9 L19 8.2"),
             ).also { _check = it }
 
     private var _close: ImageVector? = null
 
-    /**
-     * "Remove" / dismiss glyph. Not present as an SVG in the handoff (the
-     * confirm card uses a literal "×" text glyph) — built from the task's
-     * fallback path spec.
-     */
+    /** Dismiss / close glyph: optically balanced rounded cross. */
     val Close: ImageVector
         get() =
             _close ?: strokedIcon(
                 name = "Close",
-                pathData = arrayOf("M6 6l12 12", "M18 6L6 18"),
+                strokeWidth = 2f,
+                pathData = arrayOf("M6.5 6.5 L17.5 17.5", "M17.5 6.5 L6.5 17.5"),
             ).also { _close = it }
 
     private var _trash: ImageVector? = null
 
-    /** Swipe-to-delete background glyph (#48 item 2). */
+    /** Swipe-to-delete and recording-discard bin glyph. */
     val Trash: ImageVector
         get() =
             _trash ?: strokedIcon(
@@ -338,79 +338,93 @@ object MealsyIcons {
                 strokeWidth = 2f,
                 pathData =
                     arrayOf(
-                        "M4 7h16",
-                        "M9 7V4h6v3",
-                        "M6 7l1 13a2 2 0 002 2h6a2 2 0 002-2l1-13",
-                        "M10 11v6",
-                        "M14 11v6",
+                        "M4.5 7 H19.5",
+                        "M9.5 7 V5.5 C9.5 4.67 10.17 4 11 4 H13 C13.83 4 14.5 4.67 14.5 5.5 V7",
+                        "M6.5 7 L7.3 18.2 C7.4 19.5 8.48 20.5 9.8 20.5 H14.2 " +
+                            "C15.52 20.5 16.6 19.5 16.7 18.2 L17.5 7",
+                        "M10.2 11.2 V16.5",
+                        "M13.8 11.2 V16.5",
                     ),
             ).also { _trash = it }
 
     private var _sparkle: ImageVector? = null
 
-    /** Filled coach-note sparkle. The one filled (non-stroked) icon in the set. */
+    /** Filled coach-note sparkle: soft curved four-point star. */
     val Sparkle: ImageVector
         get() =
             _sparkle ?: filledIcon(
                 name = "Sparkle",
-                pathData = "M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4z",
+                pathData =
+                    "M12 2.5 C12.4 8.2 15.8 11.6 21.5 12 C15.8 12.4 12.4 15.8 12 21.5 " +
+                        "C11.6 15.8 8.2 12.4 2.5 12 C8.2 11.6 11.6 8.2 12 2.5 Z",
             ).also { _sparkle = it }
 
     private var _mic: ImageVector? = null
 
-    /** Chat input mic glyph. */
+    /** Voice input microphone: rounded capsule, U-cradle, stem, and base. */
     val Mic: ImageVector
         get() =
             _mic ?: strokedIcon(
                 name = "Mic",
-                strokeWidth = 1.8f,
+                strokeWidth = 2f,
                 pathData =
                     arrayOf(
-                        roundedRectPath(x = 9f, y = 3f, w = 6f, h = 11f, rx = 3f),
-                        "M5 11a7 7 0 0014 0M12 18v3",
+                        "M9 6 C9 4.34 10.34 3 12 3 C13.66 3 15 4.34 15 6 V11.5 " +
+                            "C15 13.16 13.66 14.5 12 14.5 C10.34 14.5 9 13.16 9 11.5 Z",
+                        "M6 11.2 C6 14.7 8.69 17.5 12 17.5 C15.31 17.5 18 14.7 18 11.2",
+                        "M12 17.5 V21",
+                        "M9 21 H15",
                     ),
             ).also { _mic = it }
 
     private var _send: ImageVector? = null
 
-    /** Chat input send glyph. */
+    /** Chat input send glyph: crisp upward arrow with softened tip. */
     val Send: ImageVector
         get() =
             _send ?: strokedIcon(
                 name = "Send",
-                pathData = arrayOf("M12 19V5", "M5 12l7-7 7 7"),
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M12 18.5 V5.5",
+                        "M6.5 11 L11.55 5.95 C11.8 5.7 12.2 5.7 12.45 5.95 L17.5 11",
+                    ),
             ).also { _send = it }
 
     private var _gear: ImageVector? = null
 
-    /**
-     * Home screen settings button. No gear/settings SVG exists anywhere in
-     * the handoff bundle — this is a standard 8-spoke settings glyph built
-     * to match the 24-grid stroke style, not an extracted handoff path.
-     */
+    /** Home screen settings button: clean 6-tooth rounded cog with center bore. */
     val Gear: ImageVector
         get() =
             _gear ?: strokedIcon(
                 name = "Gear",
+                strokeWidth = 2f,
                 pathData =
                     arrayOf(
-                        circlePath(cx = 12f, cy = 12f, r = 3f),
-                        "M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41" +
-                            "M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41",
+                        circlePath(cx = 12f, cy = 12f, r = 2.8f),
+                        "M10.4 3.3 H13.6 L14.3 5.6 L16.4 6.8 L18.6 6.2 L20.2 9.0 " +
+                            "L18.6 10.8 V13.2 L20.2 15.0 L18.6 17.8 L16.4 17.2 L14.3 18.4 " +
+                            "L13.6 20.7 H10.4 L9.7 18.4 L7.6 17.2 L5.4 17.8 L3.8 15.0 " +
+                            "L5.4 13.2 V10.8 L3.8 9.0 L5.4 6.2 L7.6 6.8 L9.7 5.6 Z",
                     ),
             ).also { _gear = it }
 
     private var _camera: ImageVector? = null
 
-    /** Chat photo-attach glyph. */
+    /** Photo capture glyph: rounded camera silhouette with raised prism and circular lens. */
     val Camera: ImageVector
         get() =
             _camera ?: strokedIcon(
                 name = "Camera",
+                strokeWidth = 2f,
                 pathData =
                     arrayOf(
-                        circlePath(cx = 12f, cy = 13f, r = 6f),
-                        "M12 7V4M8 4h8",
+                        "M4 9.5 C4 8.12 5.12 7 6.5 7 H8.1 L9.4 5.2 " +
+                            "C9.75 4.75 10.28 4.5 10.85 4.5 H13.15 C13.72 4.5 14.25 4.75 14.6 5.2 " +
+                            "L15.9 7 H17.5 C18.88 7 20 8.12 20 9.5 V17 " +
+                            "C20 18.38 18.88 19.5 17.5 19.5 H6.5 C5.12 19.5 4 18.38 4 17 Z",
+                        circlePath(cx = 12f, cy = 13.2f, r = 3.3f),
                     ),
             ).also { _camera = it }
 
@@ -441,6 +455,7 @@ object MealsyIcons {
                 "ChevronLeft" to ChevronLeft,
                 "Check" to Check,
                 "Close" to Close,
+                "Trash" to Trash,
                 "Sparkle" to Sparkle,
                 "Mic" to Mic,
                 "Send" to Send,
