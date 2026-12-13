@@ -91,3 +91,44 @@ class TranscriptAccumulator {
         final = ""
     }
 }
+
+private val BLANK_LINE_SPLIT = Regex("""\r?\n\s*\r?\n""")
+private val ORDERED_LIST_PREFIX = Regex("""^\d+[.)]\s""")
+
+/**
+ * Splits a short, conversational coach reply into stacked Juno-style bubbles
+ * when it has 2–3 plain paragraphs separated by blank lines.
+ *
+ * Structured markdown replies (headings, bullet/ordered lists, blockquotes,
+ * fenced code blocks, or tables) and longer 4+-paragraph essays stay intact in
+ * a single bubble so formatting never fragments awkwardly.
+ */
+fun splitCoachBubbles(text: String): List<String> {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return listOf(text)
+
+    val paragraphs =
+        trimmed
+            .split(BLANK_LINE_SPLIT)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+    if (paragraphs.size !in 2..3) return listOf(trimmed)
+
+    val hasStructuredMarkdown =
+        paragraphs.any { paragraph ->
+            paragraph.lineSequence().any { rawLine ->
+                val line = rawLine.trimStart()
+                line.startsWith("#") ||
+                    line.startsWith("- ") ||
+                    line.startsWith("* ") ||
+                    line.startsWith("+ ") ||
+                    line.startsWith(">") ||
+                    line.startsWith("```") ||
+                    line.startsWith("|") ||
+                    ORDERED_LIST_PREFIX.containsMatchIn(line)
+            }
+        }
+
+    return if (hasStructuredMarkdown) listOf(trimmed) else paragraphs
+}

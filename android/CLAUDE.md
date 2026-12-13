@@ -164,10 +164,10 @@ headline.
 ## Mascot (Olli)
 
 `assets/mascot.webm` (transparent, loop, muted). Allowed ONLY on:
-onboarding, empty states, chat header, snack-bar bite point. Never elsewhere
-on data screens. Ship as WebM (VP9 with alpha) via Media3, or export to
-Lottie/animated WebP (animated WebP rendering needs `ImageDecoder`, API 28 —
-this is why `minSdk` is 28, not 26).
+onboarding, empty states, chat header, chat coach-bubble anchor, snack-bar bite
+point. Never elsewhere on data screens. Ship as WebM (VP9 with alpha) via
+Media3, or export to Lottie/animated WebP (animated WebP rendering needs
+`ImageDecoder`, API 28 — this is why `minSdk` is 28, not 26).
 
 ---
 

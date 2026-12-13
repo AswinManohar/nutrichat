@@ -2,9 +2,15 @@ package app.mealsy.android.design.components
 
 import android.content.res.Configuration
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,11 +21,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -28,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.mealsy.android.design.icons.MealsyIcons
+import app.mealsy.android.design.theme.LocalReducedMotion
 import app.mealsy.android.design.theme.MealsyShapes
 import app.mealsy.android.design.theme.MealsyTheme
 import app.mealsy.android.design.theme.mealsyTween
@@ -184,12 +196,56 @@ private fun NavIcon(
     onSelect: (String) -> Unit,
     colors: app.mealsy.android.design.theme.MealsyColors,
 ) {
+    val staticMode = LocalReducedMotion.current || LocalInspectionMode.current
     val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
     val tint by animateColorAsState(
         targetValue = if (isSelected) colors.navActive else colors.navInactive,
         animationSpec = mealsyTween(150),
         label = "navIconTint",
     )
+
+    // Calm spring pop/settle (0.88f -> 1f) only on a false -> true selection transition,
+    // never on initial composition or under reduced motion / inspection mode.
+    var previousSelected by remember { mutableStateOf(isSelected) }
+    val selectionScale = remember { Animatable(1f) }
+    LaunchedEffect(isSelected, staticMode) {
+        val becameSelected = isSelected && !previousSelected
+        previousSelected = isSelected
+        if (staticMode) {
+            selectionScale.snapTo(1f)
+        } else if (becameSelected) {
+            selectionScale.snapTo(0.88f)
+            selectionScale.animateTo(
+                targetValue = 1f,
+                animationSpec =
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+            )
+        }
+    }
+
+    val pressScale by animateFloatAsState(
+        targetValue = if (!staticMode && pressed) 0.90f else 1f,
+        animationSpec = mealsyTween(durationMillis = 120),
+        label = "navIconPressScale",
+    )
+    val liftDp by animateFloatAsState(
+        targetValue = if (!staticMode && isSelected) -1.5f else 0f,
+        animationSpec =
+            if (staticMode) {
+                snap()
+            } else {
+                spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                )
+            },
+        label = "navIconLift",
+    )
+
     Icon(
         imageVector = item.icon,
         contentDescription = item.label,
@@ -197,6 +253,12 @@ private fun NavIcon(
         modifier =
             Modifier
                 .size(22.dp)
+                .graphicsLayer {
+                    val scale = if (staticMode) 1f else minOf(selectionScale.value, pressScale)
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = if (staticMode) 0f else liftDp.dp.toPx()
+                }
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,

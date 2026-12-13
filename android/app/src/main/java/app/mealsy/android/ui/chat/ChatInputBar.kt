@@ -1,12 +1,16 @@
 package app.mealsy.android.ui.chat
 
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -29,6 +33,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -64,9 +70,11 @@ import androidx.compose.ui.unit.sp
 import app.mealsy.android.R
 import app.mealsy.android.design.icons.MealsyIcons
 import app.mealsy.android.design.theme.LocalReducedMotion
+import app.mealsy.android.design.theme.MealsyShapes
 import app.mealsy.android.design.theme.MealsyTheme
 import app.mealsy.android.design.theme.MealsyType
 import app.mealsy.android.design.theme.mealsyTween
+import app.mealsy.android.design.theme.motionDurationMs
 
 /**
  * Live voice-recording state shown by [ChatInputBar].
@@ -84,12 +92,15 @@ data class VoiceUiState(
 )
 
 /**
- * The chat composer, laid out like Claude's: one rounded box holding a
- * multi-line text field, with a row of controls underneath — attach and
- * camera on the left, and a single primary button on the right that is an
- * olive mic when idle and an ink send arrow otherwise. A picked photo
- * previews above the box; while recording, the text area shows a timer and
- * waveform and the attach button becomes delete.
+ * Juno-inspired single-row floating pill composer styled with Mealsy tokens:
+ * a `+` button on the left (opening a compact camera/library menu), an
+ * expandable text field in the middle (`Message Olli…`), and a dark `ink`
+ * **Talk** pill with a waveform glyph on the right that morphs into a circular
+ * **Send** arrow button as soon as text or a photo is ready.
+ *
+ * A picked photo previews above the pill; while recording, the pill swaps `+`
+ * for a terracotta discard icon and shows the pulsing dot, tabular timer, and
+ * live waveform beside the finish-recording send arrow.
  */
 @Composable
 internal fun ChatInputBar(
@@ -109,13 +120,12 @@ internal fun ChatInputBar(
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester = remember { FocusRequester() },
 ) {
-    val colors = MealsyTheme.colors
     val mode = composerMode(input, attachment != null, voice.recording, voice.available)
     Column(
         modifier =
             modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
                 .alpha(if (enabled) 1f else DISABLED_ALPHA),
     ) {
         if (notice != null && !voice.recording) {
@@ -123,52 +133,202 @@ internal fun ChatInputBar(
                 text = notice,
                 style = MealsyType.label,
                 color = MealsyTheme.colors.muted,
-                modifier = Modifier.padding(start = 18.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = 16.dp, bottom = 4.dp),
             )
         }
         if (attachment != null && !voice.recording) {
             AttachmentPreview(bitmap = attachment, enabled = enabled, onRemove = onRemoveAttachment)
             Spacer(modifier = Modifier.height(8.dp))
         }
-        ComposerBox(
+        ComposerPill(
             input = input,
             onInputChange = onInputChange,
             enabled = enabled,
             voice = voice,
+            mode = mode,
             focusRequester = focusRequester,
+            onAttachClick = onAttachClick,
+            onCameraClick = onCameraClick,
+            onMicClick = onMicClick,
+            onDiscardRecording = onDiscardRecording,
+            onFinishRecording = onFinishRecording,
             onSend = onSend,
-        ) {
-            if (voice.recording) {
-                DeleteButton(enabled = enabled, onClick = onDiscardRecording)
-            } else {
-                AttachButton(enabled = enabled, onClick = onAttachClick)
-                CircleButton(
-                    description = stringResource(R.string.chat_camera_description),
-                    enabled = enabled,
-                    onClick = onCameraClick,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = ChatBarIcons.Camera,
-                        contentDescription = null,
-                        tint = colors.muted,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            PrimaryButton(
-                mode = mode,
-                enabled = enabled,
-                onMic = onMicClick,
-                onSend = onSend,
-                onFinish = onFinishRecording,
-            )
-        }
+        )
     }
 }
 
 private const val DISABLED_ALPHA = 0.35f
+
+/** Pill radius matching a 60dp single-line pill while staying clean on multiline growth. */
+private val COMPOSER_PILL_RADIUS = 30.dp
+
+/** Lines the text field grows to before it scrolls internally. */
+private const val COMPOSER_MAX_LINES = 6
+
+@Composable
+private fun ComposerPill(
+    input: String,
+    onInputChange: (String) -> Unit,
+    enabled: Boolean,
+    voice: VoiceUiState,
+    mode: ComposerMode,
+    focusRequester: FocusRequester,
+    onAttachClick: () -> Unit,
+    onCameraClick: () -> Unit,
+    onMicClick: () -> Unit,
+    onDiscardRecording: () -> Unit,
+    onFinishRecording: () -> Unit,
+    onSend: () -> Unit,
+) {
+    val colors = MealsyTheme.colors
+    var focused by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    val active = focused || input.isNotEmpty() || voice.recording
+    val borderColor by animateColorAsState(
+        targetValue = if (active) colors.ink else colors.hairline,
+        animationSpec = mealsyTween(150),
+        label = "composerPillBorder",
+    )
+    val shape = RoundedCornerShape(COMPOSER_PILL_RADIUS)
+
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .border(BorderStroke(1.dp, borderColor), shape)
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = if (input.isEmpty() && !voice.recording) Alignment.CenterVertically else Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (voice.recording) {
+            DeleteButton(enabled = enabled, onClick = onDiscardRecording)
+        } else {
+            Box {
+                AttachMenuButton(
+                    enabled = enabled,
+                    onClick = { menuExpanded = true },
+                )
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    shape = MealsyShapes.card,
+                    containerColor = colors.surface,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    border = BorderStroke(1.dp, colors.hairline),
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.chat_camera_description),
+                                style = MealsyType.body,
+                                color = colors.ink,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = ChatBarIcons.Camera,
+                                contentDescription = null,
+                                tint = colors.ink,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onCameraClick()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.chat_attach_from_library),
+                                style = MealsyType.body,
+                                color = colors.ink,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = ChatBarIcons.PhotoLibrary,
+                                contentDescription = null,
+                                tint = colors.ink,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onAttachClick()
+                        },
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 44.dp)
+                    .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (voice.recording) {
+                RecordingContent(voice)
+            } else {
+                BasicTextField(
+                    value = input,
+                    onValueChange = onInputChange,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp)
+                            .focusRequester(focusRequester)
+                            .onFocusChanged { focused = it.isFocused },
+                    enabled = enabled,
+                    maxLines = COMPOSER_MAX_LINES,
+                    textStyle =
+                        MealsyType.button.copy(
+                            fontSize = 16.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = colors.ink,
+                        ),
+                    cursorBrush = SolidColor(colors.ink),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { onSend() }),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (input.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.chat_input_placeholder),
+                                    style =
+                                        MealsyType.button.copy(
+                                            fontSize = 16.sp,
+                                            lineHeight = 22.sp,
+                                            fontWeight = FontWeight.Normal,
+                                        ),
+                                    color = colors.inactive,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+            }
+        }
+
+        PrimaryAction(
+            mode = mode,
+            enabled = enabled,
+            onMic = onMicClick,
+            onSend = onSend,
+            onFinish = onFinishRecording,
+        )
+    }
+}
 
 @Composable
 private fun CircleButton(
@@ -189,18 +349,23 @@ private fun CircleButton(
 }
 
 @Composable
-private fun AttachButton(
+private fun AttachMenuButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = MealsyTheme.colors
     CircleButton(
-        description = stringResource(R.string.chat_attach_description),
+        description = stringResource(R.string.chat_attach_menu_description),
         enabled = enabled,
         onClick = onClick,
-        modifier = Modifier.size(40.dp).border(1.dp, colors.hairline, CircleShape),
+        modifier = Modifier.size(44.dp),
     ) {
-        Icon(imageVector = MealsyIcons.Plus, contentDescription = null, tint = colors.ink, modifier = Modifier.size(18.dp))
+        Icon(
+            imageVector = MealsyIcons.Plus,
+            contentDescription = null,
+            tint = colors.ink,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -214,14 +379,19 @@ private fun DeleteButton(
         description = stringResource(R.string.chat_discard_recording_description),
         enabled = enabled,
         onClick = onClick,
-        modifier = Modifier.size(40.dp).border(1.dp, colors.terracotta, CircleShape),
+        modifier = Modifier.size(44.dp).border(1.dp, colors.terracotta, CircleShape),
     ) {
-        Icon(imageVector = MealsyIcons.Trash, contentDescription = null, tint = colors.terracotta, modifier = Modifier.size(18.dp))
+        Icon(
+            imageVector = MealsyIcons.Trash,
+            contentDescription = null,
+            tint = colors.terracotta,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 
 @Composable
-private fun PrimaryButton(
+private fun PrimaryAction(
     mode: ComposerMode,
     enabled: Boolean,
     onMic: () -> Unit,
@@ -229,8 +399,8 @@ private fun PrimaryButton(
     onFinish: () -> Unit,
 ) {
     val colors = MealsyTheme.colors
-    val isMic = mode == ComposerMode.Mic || mode == ComposerMode.MicUnavailable
-    val background by animateColorAsState(if (isMic) colors.olive else colors.ink, mealsyTween(150), label = "primaryBg")
+    val isTalk = mode == ComposerMode.Mic || mode == ComposerMode.MicUnavailable
+    val clickable = enabled && mode != ComposerMode.MicUnavailable
     val description =
         stringResource(
             when (mode) {
@@ -240,112 +410,72 @@ private fun PrimaryButton(
                 ComposerMode.Recording -> R.string.chat_finish_recording_description
             },
         )
-    val clickable = enabled && mode != ComposerMode.MicUnavailable
-    Box(
-        modifier =
-            Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(background)
-                .alpha(if (mode == ComposerMode.MicUnavailable) DISABLED_ALPHA else 1f)
-                .clickable(enabled = clickable, role = Role.Button) {
-                    when (mode) {
-                        ComposerMode.Mic -> onMic()
-                        ComposerMode.Send -> onSend()
-                        ComposerMode.Recording -> onFinish()
-                        ComposerMode.MicUnavailable -> Unit
-                    }
-                }.semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = if (isMic) ChatBarIcons.Mic else MealsyIcons.Send,
-            contentDescription = null,
-            tint = if (isMic) colors.oliveText else colors.canvas,
-            modifier = Modifier.size(20.dp),
-        )
-    }
-}
+    val durationMs = motionDurationMs(150)
 
-/** Corner radius of the composer box — rounder than a card, squarer than a pill. */
-private val COMPOSER_RADIUS = 24.dp
-
-/** Lines the text field grows to before it scrolls internally. */
-private const val COMPOSER_MAX_LINES = 6
-
-/**
- * The composer box: a multi-line text field (or the recording timer and
- * waveform) above a row of [controls]. The border darkens to ink while the
- * field is focused, holds text, or a recording is running.
- */
-@Composable
-private fun ComposerBox(
-    input: String,
-    onInputChange: (String) -> Unit,
-    enabled: Boolean,
-    voice: VoiceUiState,
-    focusRequester: FocusRequester,
-    onSend: () -> Unit,
-    controls: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
-) {
-    val colors = MealsyTheme.colors
-    var focused by remember { mutableStateOf(false) }
-    val active = focused || input.isNotEmpty() || voice.recording
-    val borderColor by animateColorAsState(if (active) colors.ink else colors.hairline, mealsyTween(150), label = "boxBorder")
-    val shape = RoundedCornerShape(COMPOSER_RADIUS)
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .border(BorderStroke(1.dp, borderColor), shape)
-                .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (voice.recording) {
-                RecordingContent(voice)
-            } else {
-                BasicTextField(
-                    value = input,
-                    onValueChange = onInputChange,
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .focusRequester(focusRequester)
-                            .onFocusChanged { focused = it.isFocused },
-                    enabled = enabled,
-                    maxLines = COMPOSER_MAX_LINES,
-                    textStyle = MealsyType.button.copy(fontSize = 15.sp, fontWeight = FontWeight.Normal, color = colors.ink),
-                    cursorBrush = SolidColor(colors.ink),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { onSend() }),
-                    decorationBox = { inner ->
-                        Box(contentAlignment = Alignment.CenterStart) {
-                            if (input.isEmpty()) {
-                                Text(
-                                    text = stringResource(R.string.chat_input_placeholder),
-                                    style = MealsyType.button.copy(fontSize = 15.sp, fontWeight = FontWeight.Normal),
-                                    color = colors.inactive,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+    AnimatedContent(
+        targetState = isTalk,
+        transitionSpec = {
+            fadeIn(tween(durationMs)).togetherWith(fadeOut(tween(durationMs)))
+        },
+        label = "composer-primary-action",
+    ) { showTalkPill ->
+        if (showTalkPill) {
+            Row(
+                modifier =
+                    Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(MealsyShapes.pill)
+                        .background(colors.ink)
+                        .alpha(if (mode == ComposerMode.MicUnavailable) DISABLED_ALPHA else 1f)
+                        .clickable(enabled = clickable, role = Role.Button, onClick = onMic)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .clearAndSetSemantics {
+                            contentDescription = description
+                            role = Role.Button
+                        },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = ChatBarIcons.TalkWave,
+                    contentDescription = null,
+                    tint = colors.canvas,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = stringResource(R.string.chat_talk_label),
+                    style = MealsyType.button.copy(fontSize = 16.sp),
+                    color = colors.canvas,
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Box(
+                modifier =
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(colors.ink)
+                        .clickable(enabled = clickable, role = Role.Button) {
+                            when (mode) {
+                                ComposerMode.Send -> onSend()
+                                ComposerMode.Recording -> onFinish()
+                                ComposerMode.Mic, ComposerMode.MicUnavailable -> Unit
                             }
-                            inner()
-                        }
-                    },
+                        }.semantics {
+                            contentDescription = description
+                            role = Role.Button
+                        },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = MealsyIcons.Send,
+                    contentDescription = null,
+                    tint = colors.canvas,
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            content = controls,
-        )
     }
 }
 
@@ -374,7 +504,7 @@ private fun androidx.compose.foundation.layout.RowScope.RecordingContent(voice: 
             modifier = Modifier.padding(start = 10.dp),
         )
         Spacer(Modifier.weight(1f))
-        Waveform(levels = voice.levels, color = colors.ink, modifier = Modifier.padding(end = 12.dp))
+        Waveform(levels = voice.levels, color = colors.ink, modifier = Modifier.padding(end = 8.dp))
     }
 }
 
@@ -443,7 +573,12 @@ private fun AttachmentPreview(
             onClick = onRemove,
             modifier = Modifier.size(48.dp),
         ) {
-            Icon(imageVector = MealsyIcons.Close, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp))
+            Icon(
+                imageVector = MealsyIcons.Close,
+                contentDescription = null,
+                tint = colors.muted,
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }

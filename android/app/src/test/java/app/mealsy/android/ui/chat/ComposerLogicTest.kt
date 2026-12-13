@@ -79,4 +79,35 @@ class ComposerLogicTest {
         t.onFinal("  ")
         assertEquals("toast", t.resolve())
     }
+
+    @Test
+    fun splitCoachBubblesSplitsTwoOrThreeShortParagraphs() {
+        assertEquals(
+            listOf("Hi! Good to see you.", "What would you like to log today?"),
+            splitCoachBubbles("Hi! Good to see you.\n\nWhat would you like to log today?"),
+        )
+        assertEquals(
+            listOf("One", "Two", "Three"),
+            splitCoachBubbles("One\n  \nTwo\n\nThree"),
+        )
+    }
+
+    @Test
+    fun splitCoachBubblesKeepsSingleAndLongRepliesIntact() {
+        assertEquals(listOf("Logged breakfast."), splitCoachBubbles("Logged breakfast."))
+        val four = "P1\n\nP2\n\nP3\n\nP4"
+        assertEquals(listOf(four), splitCoachBubbles(four))
+    }
+
+    @Test
+    fun splitCoachBubblesKeepsStructuredMarkdownInOneBubble() {
+        val bullets = "Here are two ideas:\n\n- Greek yogurt\n- Boiled eggs"
+        assertEquals(listOf(bullets), splitCoachBubbles(bullets))
+
+        val numbered = "Try these steps:\n\n1. Add protein\n2. Drink water"
+        assertEquals(listOf(numbered), splitCoachBubbles(numbered))
+
+        val heading = "## Dinner ideas\n\nGrilled salmon and rice"
+        assertEquals(listOf(heading), splitCoachBubbles(heading))
+    }
 }

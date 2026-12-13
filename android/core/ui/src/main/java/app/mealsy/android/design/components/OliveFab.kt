@@ -19,19 +19,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.mealsy.android.design.icons.MealsyIcons
+import app.mealsy.android.design.theme.LocalReducedMotion
 import app.mealsy.android.design.theme.MealsyTheme
 import app.mealsy.android.design.theme.mealsyTween
 
 /**
  * The floating "log a meal" action button, centered on and overlapping
  * [BottomNavPill]. 56dp olive circle, 24dp [MealsyIcons.Plus] tinted
- * `fabIcon`, pressed scale 0.94 over 150ms.
+ * `fabIcon`, with calm press feedback (0.94 scale + subtle 15° icon twist,
+ * zero bounce, disabled under [LocalReducedMotion] / [LocalInspectionMode]).
  *
  * This is the ONLY element in the entire Mealsy design allowed a drop
  * shadow (`0dp 4dp 14dp rgba(28,27,23,0.28)`, i.e. [MealsyTheme.colors.fabShadow])
@@ -47,12 +51,18 @@ fun OliveFab(
     contentDescription: String,
 ) {
     val colors = MealsyTheme.colors
+    val staticMode = LocalReducedMotion.current || LocalInspectionMode.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
+        targetValue = if (!staticMode && pressed) 0.94f else 1f,
         animationSpec = mealsyTween(durationMillis = 120),
         label = "oliveFabScale",
+    )
+    val iconRotation by animateFloatAsState(
+        targetValue = if (!staticMode && pressed) 15f else 0f,
+        animationSpec = mealsyTween(durationMillis = 150),
+        label = "oliveFabIconRotation",
     )
 
     Box(
@@ -84,7 +94,10 @@ fun OliveFab(
             imageVector = MealsyIcons.Plus,
             contentDescription = contentDescription,
             tint = colors.fabIcon,
-            modifier = Modifier.size(24.dp),
+            modifier =
+                Modifier
+                    .size(24.dp)
+                    .graphicsLayer { rotationZ = iconRotation },
         )
     }
 }

@@ -6,12 +6,12 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -67,11 +67,18 @@ fun TypingIndicator(modifier: Modifier = Modifier) {
 
     Surface(
         color = colors.surface,
-        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 6.dp),
-        modifier = modifier.semantics { contentDescription = "Coach is typing" },
+        shape = ChatBubbleShape(author = ChatBubbleAuthor.Coach, showTail = true, isFirstInRun = true),
+        border = BorderStroke(1.dp, colors.divider),
+        modifier = modifier.semantics { contentDescription = "Olli is typing" },
     ) {
         Row(
-            modifier = Modifier.padding(vertical = 14.dp, horizontal = 16.dp),
+            modifier =
+                Modifier.padding(
+                    start = 18.dp + CHAT_BUBBLE_TAIL_WIDTH,
+                    end = 18.dp,
+                    top = 18.dp,
+                    bottom = 18.dp,
+                ),
         ) {
             alphas.forEachIndexed { index, dotAlpha ->
                 androidx.compose.foundation.layout.Box(

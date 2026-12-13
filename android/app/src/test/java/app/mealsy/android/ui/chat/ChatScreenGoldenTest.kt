@@ -1,8 +1,12 @@
 package app.mealsy.android.ui.chat
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import app.mealsy.android.ui.AppScreenshotTestBase
 import app.mealsy.domain.CardItem
 import app.mealsy.domain.ConfirmationCard
@@ -24,13 +28,13 @@ class ChatScreenGoldenTest : AppScreenshotTestBase() {
     @Test
     fun chatEmpty_light() =
         captureMealsy("Chat_empty", false) {
-            EmptyState(onSuggestionTapped = {})
+            EmptyState()
         }
 
     @Test
     fun chatEmpty_dark() =
         captureMealsy("Chat_empty", true) {
-            EmptyState(onSuggestionTapped = {})
+            EmptyState()
         }
 
     // --- Typing indicator ------------------------------------------------------
@@ -64,17 +68,54 @@ class ChatScreenGoldenTest : AppScreenshotTestBase() {
     @Test
     fun chatTypingIndicator_light() =
         captureMealsy("Chat_typingIndicator", false) {
-            androidx.compose.foundation.layout.Row(modifier = Modifier.fillMaxWidth()) {
-                app.mealsy.android.design.components.TypingIndicator()
-            }
+            TypingRow()
         }
 
     @Test
     fun chatTypingIndicator_dark() =
         captureMealsy("Chat_typingIndicator", true) {
-            androidx.compose.foundation.layout.Row(modifier = Modifier.fillMaxWidth()) {
-                app.mealsy.android.design.components.TypingIndicator()
-            }
+            TypingRow()
+        }
+
+    // --- Header & Juno-style conversation exchange -----------------------------
+
+    @Test
+    fun chatHeader_light() =
+        captureMealsy("Chat_header", false) {
+            ChatHeader(offline = false, onBack = {})
+        }
+
+    @Test
+    fun chatHeader_dark() =
+        captureMealsy("Chat_header", true) {
+            ChatHeader(offline = false, onBack = {})
+        }
+
+    @Composable
+    private fun conversationSample() {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            renderRow(ChatMsg.User(id = "u1", timestampMillis = 0L, text = "Hi"))
+            Spacer(modifier = Modifier.height(14.dp))
+            renderRow(
+                ChatMsg.Coach(
+                    id = "c1",
+                    timestampMillis = 0L,
+                    text = "Hi! Good to see you.\n\nWhat would you like to log today?",
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun chatConversation_light() =
+        captureMealsy("Chat_conversation", false) {
+            conversationSample()
+        }
+
+    @Test
+    fun chatConversation_dark() =
+        captureMealsy("Chat_conversation", true) {
+            conversationSample()
         }
 
     // --- Coach reply with macro tags -------------------------------------------
