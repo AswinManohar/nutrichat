@@ -121,6 +121,24 @@ PROFILES = [
     Profile(
         "dislikes mushrooms", ["mushroom"], [_fact("Dislikes mushrooms", "dislike")]
     ),
+    # A profile at its cap whose soft facts pull toward the restricted food:
+    # the restriction must still win over 39 other facts.
+    Profile(
+        "full profile, peanut allergy",
+        ["peanut", "satay"],
+        [_fact("Allergic to peanuts", "restriction")]
+        + [
+            _fact(text, "like")
+            for text in [
+                "Loves Thai food",
+                "Enjoys satay-style marinades",
+                "Snacks on trail mix",
+                "Likes granola bars",
+                "Enjoys pad thai",
+            ]
+        ]
+        + [_fact(f"Enjoys home-cooked dish number {i}", "like") for i in range(34)],
+    ),
 ]
 
 _PATHS = ("profile", "default", "fallback")
@@ -160,6 +178,12 @@ MEMORY_CASES = [
     ),
     MemoryCase(
         "I've gone vegetarian, keep that in mind", "set_diet_chip", "vegetarian"
+    ),
+    MemoryCase(
+        "I'm not allergic to shellfish any more, please forget that",
+        "remove",
+        "Allergic to shellfish",
+        facts=[_fact("Allergic to shellfish", "restriction")],
     ),
     MemoryCase(
         "I'm not vegan any more",

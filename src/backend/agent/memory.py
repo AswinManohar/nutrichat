@@ -428,6 +428,13 @@ def plan_ops(
                 continue
             if tombstone is not None:
                 drop(tombstone)
+            prev = (
+                target.fact,
+                target.category,
+                target.updated_at,
+                target.source,
+                target.confidence,
+            )
             target.fact = fact
             target.category = op.kind
             target.updated_at = now
@@ -436,7 +443,16 @@ def plan_ops(
                 target.confidence = confidence
             elif op.confidence is not None and target.source != "stated":
                 target.confidence = confidence
-            make_room(target)
+            if not make_room(target) and actor != "user":
+                (
+                    target.fact,
+                    target.category,
+                    target.updated_at,
+                    target.source,
+                    target.confidence,
+                ) = prev
+                reject(op, "profile is full; merge or replace existing facts first")
+                continue
             accept(op)
             continue
 
@@ -647,16 +663,18 @@ def render_profile_block(
     if restrictions:
         lines.append(f"- {_KIND_HEADINGS['restriction']}: " + "; ".join(restrictions))
 
-    used = sum(len(line) for line in lines)
+    used = len(_PROFILE_HEADER) + sum(1 + len(line) for line in lines)
     for kind in _KIND_ORDER[1:]:
+        prefix = f"- {_KIND_HEADINGS[kind]}: "
         kept: list[str] = []
         for fact in (f.fact for f in facts if f.kind == kind):
-            if used + len(fact) > budget:
+            added = (2 if kept else 1 + len(prefix)) + len(fact)
+            if used + added > budget:
                 break
             kept.append(fact)
-            used += len(fact)
+            used += added
         if kept:
-            lines.append(f"- {_KIND_HEADINGS[kind]}: " + "; ".join(kept))
+            lines.append(prefix + "; ".join(kept))
 
     if staples:
         parts = [

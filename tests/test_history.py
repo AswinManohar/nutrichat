@@ -205,6 +205,37 @@ async def test_get_food_breakdown_for_range_returns_expected_shape():
         assert call[0][1]["day_reset_h"] == sql_day_params()["day_reset_h"]
 
 
+async def test_get_food_breakdown_bounds_junk_limit_and_food_names():
+    long_name = "B" * 80
+    freq_result = MagicMock()
+    freq_result.__iter__.return_value = iter(
+        [MagicMock(food_name=long_name, count=3, total_kcal=500.0)]
+    )
+    junk_result = MagicMock()
+    junk_result.__iter__.return_value = iter([MagicMock(food_name=long_name, count=2)])
+    high_kcal_result = MagicMock()
+    high_kcal_result.__iter__.return_value = iter(
+        [MagicMock(food_name=long_name, kcal=400.0)]
+    )
+
+    session = MagicMock()
+    session.execute = AsyncMock(
+        side_effect=[freq_result, junk_result, high_kcal_result]
+    )
+    factory = _mock_session_factory(session)
+
+    with patch("backend.agent.tools.history.get_session", return_value=factory):
+        result = await get_food_breakdown_for_range(
+            "user-1", date(2026, 5, 13), date(2026, 6, 11)
+        )
+
+    for call in session.execute.call_args_list:
+        assert "LIMIT" in str(call[0][0]).upper()
+    assert len(result["top_foods_by_frequency"][0]["food_name"]) <= 40
+    assert len(result["flagged_junk_foods"][0]["food_name"]) <= 40
+    assert len(result["highest_calorie_foods"][0]["food_name"]) <= 40
+
+
 def _macros(protein_g: float, fiber_g: float) -> dict[str, float]:
     return {
         "kcal": 0.0,

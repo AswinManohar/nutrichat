@@ -72,6 +72,22 @@ def test_short_section_is_not_split() -> None:
     assert _split_long(text, max_words=MAX_CHUNK_WORDS) == [text]
 
 
+def test_split_long_enforces_max_words_on_oversized_paragraphs_and_overlap() -> None:
+    oversized = " ".join(f"w{i}" for i in range(450))
+    single_pieces = _split_long(oversized, max_words=MAX_CHUNK_WORDS)
+    assert all(len(p.split()) <= MAX_CHUNK_WORDS for p in single_pieces)
+    assert " ".join(single_pieces).split() == oversized.split()
+
+    two_large = (
+        " ".join(f"a{i}" for i in range(200))
+        + "\n\n"
+        + " ".join(f"b{i}" for i in range(200))
+    )
+    overlap_pieces = _split_long(two_large, max_words=MAX_CHUNK_WORDS)
+    assert all(len(p.split()) <= MAX_CHUNK_WORDS for p in overlap_pieces)
+    assert "a0" in overlap_pieces[0] and "b199" in overlap_pieces[-1]
+
+
 def test_missing_frontmatter_key_raises_naming_the_file(tmp_path: Path) -> None:
     path = tmp_path / "demo.md"
     path.write_text(

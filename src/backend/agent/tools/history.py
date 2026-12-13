@@ -19,11 +19,13 @@ _CHECKUP_RDA = _TUNABLES.nutrient_checkup.rda
 
 _STAPLES_WINDOW_DAYS = _TUNABLES.memory.staples_window_days
 _STAPLES_MIN_COUNT = _TUNABLES.memory.staples_min_count
-# Output bounds for get_staple_foods: it feeds the coaching prompt, so its
-# size must not grow with the user's history.
 _STAPLES_PER_MEAL_TYPE = 5
 _STAPLE_NAME_MAX_CHARS = 40
 _STAPLE_MEAL_ORDER = ("breakfast", "lunch", "dinner", "snack")
+_FOOD_BREAKDOWN_TOP_FREQ_LIMIT = 8
+_FOOD_BREAKDOWN_JUNK_LIMIT = 5
+_FOOD_BREAKDOWN_HIGH_KCAL_LIMIT = 5
+_FOOD_NAME_MAX_CHARS = 40
 
 # Display name -> (meal_log column, unit) for the macro nutrients in the
 # Daily Nutrient Check-up. Sugar and vitamins/minerals come from
@@ -341,8 +343,8 @@ async def get_food_breakdown_for_range(
         Dict with:
             top_foods_by_frequency: list of {food_name, count, total_kcal},
                 up to 8 items, ordered by count desc.
-            flagged_junk_foods: list of {food_name, count}, foods that
-                appeared in flags.junk_items, ordered by count desc.
+            flagged_junk_foods: list of {food_name, count}, up to 5 foods
+                that appeared in flags.junk_items, ordered by count desc.
             highest_calorie_foods: list of {food_name, kcal}, top 5
                 individual items by per-item kcal.
     """
@@ -367,13 +369,13 @@ async def get_food_breakdown_for_range(
                 "AND deleted_at IS NULL "
                 "GROUP BY item->>'food_name' "
                 "ORDER BY count DESC "
-                "LIMIT 8"
+                "LIMIT :top_freq_limit"
             ),
-            params,
+            {**params, "top_freq_limit": _FOOD_BREAKDOWN_TOP_FREQ_LIMIT},
         )
         top_foods_by_frequency = [
             {
-                "food_name": row.food_name,
+                "food_name": (row.food_name or "")[:_FOOD_NAME_MAX_CHARS],
                 "count": int(row.count),
                 "total_kcal": float(row.total_kcal),
             }
@@ -392,12 +394,17 @@ async def get_food_breakdown_for_range(
                 "AND deleted_at IS NULL "
                 "AND (flags->>'has_junk')::boolean IS TRUE "
                 "GROUP BY junk_item "
-                "ORDER BY count DESC"
+                "ORDER BY count DESC "
+                "LIMIT :junk_limit"
             ),
-            params,
+            {**params, "junk_limit": _FOOD_BREAKDOWN_JUNK_LIMIT},
         )
         flagged_junk_foods = [
-            {"food_name": row.food_name, "count": int(row.count)} for row in junk_result
+            {
+                "food_name": (row.food_name or "")[:_FOOD_NAME_MAX_CHARS],
+                "count": int(row.count),
+            }
+            for row in junk_result
         ]
 
         high_kcal_result = await session.execute(
@@ -412,12 +419,15 @@ async def get_food_breakdown_for_range(
                 "AND deleted_at IS NULL "
                 "AND item->>'kcal' IS NOT NULL "
                 "ORDER BY kcal DESC "
-                "LIMIT 5"
+                "LIMIT :high_kcal_limit"
             ),
-            params,
+            {**params, "high_kcal_limit": _FOOD_BREAKDOWN_HIGH_KCAL_LIMIT},
         )
         highest_calorie_foods = [
-            {"food_name": row.food_name, "kcal": float(row.kcal)}
+            {
+                "food_name": (row.food_name or "")[:_FOOD_NAME_MAX_CHARS],
+                "kcal": float(row.kcal),
+            }
             for row in high_kcal_result
         ]
 

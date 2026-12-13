@@ -29,6 +29,14 @@ from backend.agent.context import (
     build_system_prompt,
 )
 from backend.agent.memory import DIET_CHIPS, MAX_FACT_CHARS, MemoryFact
+from backend.agent.tools.history import (
+    _FOOD_BREAKDOWN_HIGH_KCAL_LIMIT,
+    _FOOD_BREAKDOWN_JUNK_LIMIT,
+    _FOOD_BREAKDOWN_TOP_FREQ_LIMIT,
+    _FOOD_NAME_MAX_CHARS,
+    _STAPLE_NAME_MAX_CHARS,
+    _STAPLES_PER_MEAL_TYPE,
+)
 from backend.config import get_tunables
 from backend.db import redis_client
 from backend.db.redis_client import CoachingTurn, TodayTotals
@@ -77,7 +85,8 @@ def _full_context_prompt() -> str:
         profile_active=True,
         profile=_full_profile(),
         staples={
-            meal: ["s" * 40] * 5 for meal in ("breakfast", "lunch", "dinner", "snack")
+            meal: ["s" * _STAPLE_NAME_MAX_CHARS] * _STAPLES_PER_MEAL_TYPE
+            for meal in ("breakfast", "lunch", "dinner", "snack")
         },
     )
     return build_system_prompt(ctx)
@@ -112,7 +121,7 @@ def _full_passages() -> list[RetrievedChunk]:
 
 
 def _full_data() -> dict:
-    food = {"name": "f" * 40, "count": 12, "kcal": 450.0}
+    food_name = "f" * _FOOD_NAME_MAX_CHARS
     return {
         "today_totals": TodayTotals(kcal=1800, protein_g=90, fiber_g=20).model_dump(),
         "macros": {
@@ -127,9 +136,14 @@ def _full_data() -> dict:
             f"nutrient_{i:02d}_mg": {"amount": 123.4, "unit": "mg"} for i in range(40)
         },
         "foods": {
-            "top_foods_by_frequency": [food] * 8,
-            "flagged_junk_foods": [food] * 5,
-            "highest_calorie_foods": [food] * 5,
+            "top_foods_by_frequency": [
+                {"food_name": food_name, "count": 12, "total_kcal": 450.0}
+            ]
+            * _FOOD_BREAKDOWN_TOP_FREQ_LIMIT,
+            "flagged_junk_foods": [{"food_name": food_name, "count": 12}]
+            * _FOOD_BREAKDOWN_JUNK_LIMIT,
+            "highest_calorie_foods": [{"food_name": food_name, "kcal": 450.0}]
+            * _FOOD_BREAKDOWN_HIGH_KCAL_LIMIT,
         },
         "goals": {
             "kcal_goal": 2200,

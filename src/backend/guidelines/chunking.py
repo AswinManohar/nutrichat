@@ -131,30 +131,29 @@ def _split_sections(body: str) -> list[tuple[str, str]]:
 
 
 def _split_long(text: str, max_words: int = MAX_CHUNK_WORDS) -> list[str]:
-    """Split text longer than ``max_words`` at paragraph boundaries.
-
-    Consecutive pieces share one paragraph so a recommendation that spans
-    a boundary is still retrievable whole.
-
-    Args:
-        text: Section text with blank-line separated paragraphs.
-        max_words: Soft cap per piece; a single oversized paragraph is
-            kept intact.
-
-    Returns:
-        One or more pieces, each a "\\n\\n"-joined run of paragraphs.
-    """
-    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
-    joined = "\n\n".join(paragraphs)
+    raw_paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    joined = "\n\n".join(raw_paragraphs)
     if _word_count(joined) <= max_words:
         return [joined]
+
+    paragraphs: list[str] = []
+    for para in raw_paragraphs:
+        words = para.split()
+        if len(words) <= max_words:
+            paragraphs.append(para)
+        else:
+            for start in range(0, len(words), max_words):
+                paragraphs.append(" ".join(words[start : start + max_words]))
 
     pieces: list[str] = []
     current: list[str] = []
     for para in paragraphs:
         if current and _word_count("\n\n".join(current + [para])) > max_words:
             pieces.append("\n\n".join(current))
-            current = [current[-1], para]
+            if _word_count("\n\n".join([current[-1], para])) <= max_words:
+                current = [current[-1], para]
+            else:
+                current = [para]
         else:
             current.append(para)
     if current:

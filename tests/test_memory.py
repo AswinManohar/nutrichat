@@ -316,6 +316,24 @@ def test_replace_into_existing_fact_merges() -> None:
     assert _live(rows) == ["Likes dal"]
 
 
+def test_curator_replace_is_rejected_when_growth_overflows_char_cap() -> None:
+    rows = [
+        _row("a" * 80, "restriction", "stated"),
+        _row("b" * 10, "like", "inferred_from_chat"),
+    ]
+    limits = ProfileLimits(max_facts=10, max_chars=100, max_tombstones=10)
+    plan = _plan(
+        rows,
+        [ReplaceFact(id=rows[1].id, fact="b" * 50, kind="like")],
+        "curator",
+        limits=limits,
+    )
+
+    assert not plan.results[0].applied
+    assert rows[1].fact == "b" * 10
+    assert sum(len(r.fact) for r in rows) <= limits.max_chars
+
+
 def test_ops_in_one_batch_see_each_other() -> None:
     rows: list[UserMemory] = []
     plan = _plan(
@@ -382,11 +400,24 @@ def test_render_puts_diet_and_restrictions_first() -> None:
 def test_render_keeps_every_restriction_and_truncates_soft_facts() -> None:
     facts = [_fact(f"allergy {i} " + "r" * 40, "restriction") for i in range(5)]
     facts += [_fact(f"like {i} " + "l" * 40, "like") for i in range(10)]
-    block = render_profile_block(facts, [], None, max_chars=350)
+    block = render_profile_block(facts, [], None, max_chars=400)
 
     assert all(f"allergy {i} " in block for i in range(5))
     assert "like 0 " in block
     assert "like 9 " not in block
+    assert len(block) <= 400
+
+
+def test_render_soft_facts_stay_within_max_chars_with_formatting() -> None:
+    facts = [
+        _fact(f"{kind} item {i}", kind)
+        for kind in ("dislike", "like", "habit", "context")
+        for i in range(5)
+    ]
+    block = render_profile_block(facts, [], None, max_chars=200)
+
+    assert block != ""
+    assert len(block) <= 200
 
 
 def test_label_facts_and_active_chips() -> None:

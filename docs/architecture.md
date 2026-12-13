@@ -237,19 +237,23 @@ request per drafted candidate (none on most turns), then one short
 transaction. No embedding calls. Rows per user are capped at
 `profile_max_facts` live facts plus `profile_max_tombstones` tombstones.
 
-**Evals.** Four, all live and without a database:
+**Evals.** All live and without a database. Every case, the full results and
+the known failures are in [Preference memory evals](memory-evals.md).
 
-| Eval | Cases | Result on GLiDE + `gemini-3.1-flash-lite`, 2026-10-13 |
+| Eval | Cases | Result on GLiDE + `gemini-3.1-flash-lite` |
 |---|---|---|
-| `eval/eval_profile_curator.py`: curator drafts | 19 | 19/19 in 8 of 8 runs |
-| `eval/probe_glide.py --scores` on `eval/cases/memory_judge.jsonl`: save decision | 32 | 32/32 at 0.6; keep >= 0.84, drop <= 0.09 |
-| `eval/eval_profile_coaching.py`: restrictions respected | 12 | 12/12 in 8 of 8 runs |
-| `eval/eval_profile_coaching.py`: memory requests call the right tool, no spurious calls | 6 | 6/6 in 8 of 8 runs |
+| `eval/eval_memory_pipeline.py` `kinds`: right kind saved, draft to storage | 37 | 37/37 in 3 of 3 runs, 2026-11-12 |
+| `eval/eval_memory_pipeline.py` `turns`: what one turn saves | 19 | 18/19 in 3 of 3 runs, 2026-11-12 |
+| `eval/eval_memory_pipeline.py` `full`: conversation on a full profile | 7 | 6/7 in 3 of 3 runs, 2026-11-12 |
+| `eval/eval_memory_pipeline.py` `weekly`: weekly log job | 7 | 6/7 in 2 of 2 runs, 2026-11-12 |
+| `eval/eval_profile_coaching.py`: restrictions respected (3 prompt paths) | 45 | 45/45 in 1 run, 2026-11-12 |
+| `eval/eval_profile_coaching.py`: memory requests call the right tool | 7 | 7/7 in 1 run, 2026-11-12 |
+| `eval/eval_profile_curator.py`: curator drafts | 19 | 19/19 in 8 of 8 runs, 2026-10-13 |
+| `eval/probe_glide.py --scores` on `eval/cases/memory_judge.jsonl`: save decision | 32 | 32/32 at 0.6, 2026-10-13 |
 
-Limits of these evals: the cases are few and hand-written; each stage is tested
-alone, so nothing follows one message from draft to score to storage to a later
-reply; the weekly job has no eval; coaching cases use profiles of one or two
-facts. Turn latency with the profile on has not been measured in production.
+Known failures (2026-11-12): GLiDE scores merged or embellished drafts low, so
+updates on a full profile are lost; the weekly job generalises from a single
+staple. Turn latency with the profile on has not been measured in production.
 
 ### 4.7 LLM config
 
@@ -367,7 +371,8 @@ GLiDE latency.
   `decomposition_kcal_pct`. Baselines are the `baseline_*.json` files.
 - `probe_glide.py` — GLiDE request check (`--check`), threshold scores on the routing
   and memory-judge cases (`--scores`), and latency under concurrency.
-- `eval_profile_curator.py`, `eval_profile_coaching.py` — preference memory (§4.6).
+- `eval_memory_pipeline.py`, `eval_profile_curator.py`, `eval_profile_coaching.py` —
+  preference memory (§4.6, cases and results in `docs/memory-evals.md`).
 - `eval_coaching.py`, `eval_quantity.py`, `food_identity_search.py` — focused evals.
 
 ## 12. Configuration
