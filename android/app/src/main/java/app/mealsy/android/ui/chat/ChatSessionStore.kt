@@ -393,7 +393,7 @@ class ChatSessionStore
          * landed so the Plan tab is immediately fresh.
          */
         private fun appendCoachReply(result: TurnResult.Reply) {
-            appendCoach(result.message, responseId = result.responseId)
+            appendCoach(result.message)
             var shouldRefreshHabits = false
             result.actions.forEach { action ->
                 when (action) {
@@ -990,10 +990,8 @@ class ChatSessionStore
         private fun appendCoach(
             text: String,
             tags: List<MacroTag> = emptyList(),
-            responseId: String? = null,
         ) {
-            _messages.value =
-                _messages.value + ChatMsg.Coach(newId(), clock.millis(), text, tags = tags, responseId = responseId)
+            _messages.value = _messages.value + ChatMsg.Coach(newId(), clock.millis(), text, tags = tags)
         }
 
         private fun appendUpgradeNotice(text: String) {
