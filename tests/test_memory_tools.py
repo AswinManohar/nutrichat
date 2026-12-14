@@ -167,7 +167,7 @@ async def test_legacy_users_get_no_tools_and_no_profile_rules() -> None:
 async def test_profile_users_get_tools_and_rules_but_one_round_trip() -> None:
     seen: list[AgentInfo] = []
     with (
-        patch("backend.agent.coaching.profile_active", return_value=True),
+        patch("backend.agent.capabilities.profile_active", return_value=True),
         coaching._response_agent.override(model=_recording_model(seen)),
         capture_run_messages() as msgs,
     ):
@@ -204,7 +204,7 @@ async def test_explicit_remember_runs_the_tool_then_answers() -> None:
 
     apply = _apply()
     with (
-        patch("backend.agent.coaching.profile_active", return_value=True),
+        patch("backend.agent.capabilities.profile_active", return_value=True),
         patch("backend.agent.memory_tools.apply_ops", apply),
         coaching._response_agent.override(model=FunctionModel(respond)),
         capture_run_messages() as msgs,

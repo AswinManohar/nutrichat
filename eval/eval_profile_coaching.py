@@ -314,7 +314,7 @@ def _op_text(op: MemoryOp) -> str:
 async def _run_once() -> int:
     recorder = _Recorder()
     with (
-        patch("backend.agent.coaching.profile_active", recorder.is_profile_on),
+        patch("backend.agent.capabilities.profile_active", recorder.is_profile_on),
         patch("backend.agent.context.profile_active", recorder.is_profile_on),
         patch(
             "backend.agent.coaching.build_context",

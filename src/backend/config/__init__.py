@@ -204,6 +204,17 @@ class FeaturesConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class DatabaseConfig(BaseModel):
+    """Async SQLAlchemy connection-pool settings (see db/session.py)."""
+
+    pool_size: int = Field(gt=0)
+    max_overflow: int = Field(ge=0)
+    pool_recycle: int = Field(gt=0)
+    pool_timeout: float = Field(gt=0)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class Tunables(BaseModel):
     """Validated view of tunables.yaml."""
 
@@ -215,6 +226,7 @@ class Tunables(BaseModel):
     memory: MemoryConfig
     summaries: SummariesConfig
     day: DayConfig
+    database: DatabaseConfig
     nutrient_checkup: NutrientCheckupConfig
     routing: RoutingConfig
     glide: GlideConfig

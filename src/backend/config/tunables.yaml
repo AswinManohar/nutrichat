@@ -332,6 +332,15 @@ day:
   timezone: Europe/Oslo
   reset_hour: 1
 
+database:
+  # Async SQLAlchemy connection pool per worker process (db/session.py).
+  # Sized so multiple Railway web/worker replicas stay within Supabase
+  # Supavisor connection limits while absorbing concurrent coaching bursts.
+  pool_size: 10
+  max_overflow: 20
+  pool_recycle: 1800
+  pool_timeout: 30
+
 nutrient_checkup:
   # Daily Nutrient Check-up (issue #9): rolling 7-day daily averages + trend
   # vs the prior 7 days, written nightly by build_nutrient_checkup. Protein

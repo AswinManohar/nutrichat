@@ -5,7 +5,6 @@ import json
 import logging
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
 
@@ -22,6 +21,13 @@ from pydantic_ai.models.google import GoogleModel, GoogleModelSettings
 from pydantic_ai.usage import UsageLimits
 from redis.exceptions import RedisError
 
+from backend.agent.actions import CoachAction
+from backend.agent.capabilities import (
+    CAPABILITY_REGISTRY,
+    Capability,
+    CoachDeps,
+    DomainName,
+)
 from backend.agent.context import (
     build_context,
     build_restrictions_prompt,
@@ -30,8 +36,6 @@ from backend.agent.context import (
 )
 from backend.agent.cost import record_run_cost
 from backend.agent.llm import COACHING_MODEL, FLASH_LITE_MODEL
-from backend.agent.memory import profile_active
-from backend.agent.memory_tools import memory_toolset
 from backend.agent.tools.history import (
     get_food_breakdown_for_range,
     get_macros_for_range,
@@ -78,6 +82,7 @@ class QueryParsed(BaseModel):
     # True when the user asks for a recommendation (what to eat, is X
     # healthy, how to change intake) rather than a readback of their data.
     needs_guidance: bool = False
+    domains: list[DomainName] = Field(default_factory=list)
 
     model_config = ConfigDict(extra="forbid")
 
@@ -100,6 +105,7 @@ class CoachingResult(BaseModel):
     parsed: QueryParsed
     retrieved: list[RetrievedChunk] = Field(default_factory=list)
     citations: list[Citation] = Field(default_factory=list)
+    actions: list[CoachAction] = Field(default_factory=list)
 
     model_config = ConfigDict(extra="forbid")
 
@@ -220,22 +226,9 @@ _parse_agent = Agent(
 )
 
 
-_PROFILE_RULES = _TUNABLES.prompts.coaching_profile_rules.strip()
-
-# Bounds a turn that uses the memory tools: the reply, at most a couple of
-# tool round trips, and the final answer.
-_MEMORY_RUN_LIMITS = UsageLimits(request_limit=4)
-
-
-@dataclass
-class _ResponseDeps:
-    """Per-run input for the response agent's dynamic instructions."""
-
-    context_prompt: str
-    passage_block: str = ""
-    # Set only for users on the curated profile; enables the memory tools
-    # and the profile rules.
-    user_id: str | None = None
+# Bounds a turn that attaches capability tools: the reply, at most a couple
+# of tool round trips, and the final answer.
+_TOOL_RUN_LIMITS = UsageLimits(request_limit=4)
 
 
 # `instructions` rather than `system_prompt`: pydantic-ai only re-sends
@@ -245,19 +238,17 @@ class _ResponseDeps:
 # slot for both the static rule set and the per-user context block.
 _response_agent = Agent(
     GoogleModel(COACHING_MODEL),
-    deps_type=_ResponseDeps,
+    deps_type=CoachDeps,
     instructions=_RESPONSE_SYSTEM,
 )
 
 
 @_response_agent.instructions
-def _user_context_instructions(ctx: RunContext[_ResponseDeps]) -> str:
-    """Append the per-user context block (today, goals, weekly pattern,
-    preferences) built by agent/context.py, then any guideline passages,
-    to the static coaching rules. Users on the curated profile also get
-    the profile rules, ahead of the context they govern."""
+def _user_context_instructions(ctx: RunContext[CoachDeps]) -> str:
+    """Append active capability rules, the per-user context block, and any
+    guideline passages to the static coaching rules."""
     blocks = (
-        _PROFILE_RULES if ctx.deps.user_id else "",
+        *ctx.deps.active_rules,
         ctx.deps.context_prompt,
         ctx.deps.passage_block,
     )
@@ -430,13 +421,15 @@ async def generate_response(
     history: Sequence[CoachingTurn] = (),
     passages: Sequence[RetrievedChunk] = (),
     user_id: str | None = None,
+    domains: Sequence[DomainName] = (),
+    actions: list[CoachAction] | None = None,
 ) -> str:
     """Generate a grounded natural-language answer from fetched data.
 
-    For a user on the curated profile the model is also offered the memory
-    tools (remember, forget, set_diet). It calls one only on an explicit
-    request, which costs one extra model round trip on that turn; every
-    other turn is a single round trip, as before.
+    Active capabilities are resolved via :data:`CAPABILITY_REGISTRY` from
+    ``user_id`` and ``domains``; only those capabilities attach toolsets and
+    prompt rules to this turn. Any typed tool side effects are appended to
+    ``actions`` when provided.
 
     Args:
         message: The user's original question.
@@ -447,25 +440,34 @@ async def generate_response(
             message history ahead of this question.
         passages: Retrieved guideline passages; rendered by format_passages
             and appended after the context block. Empty omits the block.
-        user_id: Supabase Auth UUID. Memory tools are enabled only when
-            given and the user is on the curated profile.
+        user_id: Supabase Auth UUID. Passed to capability predicates and
+            tools via :class:`CoachDeps`.
+        domains: Extra domains tagged by ``parse_query()`` for selective
+            capability attachment.
+        actions: Optional list sink populated with typed :data:`CoachAction`
+            items emitted by tools during the run.
 
     Returns:
         Natural language response, under 3 sentences, possibly carrying
         [n] citations into ``passages``.
     """
     content = f"User question: {message}\n\nData:\n{json.dumps(data, default=str)}"
-    use_memory = user_id is not None and profile_active(user_id)
+    active_caps = CAPABILITY_REGISTRY.resolve(user_id, domains)
+    toolsets = [cap.toolset for cap in active_caps] or None
+    active_rules = tuple(cap.prompt_rules for cap in active_caps if cap.prompt_rules)
+    deps = CoachDeps(
+        context_prompt=context_prompt,
+        passage_block=format_passages(passages),
+        user_id=user_id,
+        active_rules=active_rules,
+        actions=actions if actions is not None else [],
+    )
     result = await _response_agent.run(
         content,
-        deps=_ResponseDeps(
-            context_prompt=context_prompt,
-            passage_block=format_passages(passages),
-            user_id=user_id if use_memory else None,
-        ),
+        deps=deps,
         message_history=_history_to_messages(history) or None,
-        toolsets=[memory_toolset] if use_memory else None,
-        usage_limits=_MEMORY_RUN_LIMITS if use_memory else None,
+        toolsets=toolsets,
+        usage_limits=_TOOL_RUN_LIMITS if toolsets else None,
     )
     record_run_cost(result, COACHING_MODEL, operation="coaching_response")
     return result.output
@@ -531,6 +533,35 @@ async def _none() -> list[RetrievedChunk]:
     return []
 
 
+async def _load_one_capability_context(user_id: str, cap: Capability) -> str | None:
+    """Invoke one capability's context_provider; never fail the turn on error."""
+    if cap.context_provider is None:
+        return None
+    try:
+        return await cap.context_provider(user_id)
+    except Exception as exc:  # noqa: BLE001 — secondary capability enrichment
+        logger.warning(
+            "context_provider for capability %r failed for %s: %s",
+            cap.name,
+            user_id,
+            exc,
+        )
+        return None
+
+
+async def _load_capability_contexts(
+    user_id: str, capabilities: Sequence[Capability]
+) -> list[str]:
+    """Load optional context blocks for active capabilities in parallel."""
+    providers = [cap for cap in capabilities if cap.context_provider is not None]
+    if not providers:
+        return []
+    blocks = await asyncio.gather(
+        *(_load_one_capability_context(user_id, cap) for cap in providers)
+    )
+    return [block.strip() for block in blocks if block and block.strip()]
+
+
 class CoachingAgent:
     """Linear pipeline: parse_query -> fetch_data -> generate_response.
 
@@ -549,8 +580,8 @@ class CoachingAgent:
         Returns:
             CoachingResult whose message is the reply (or a graceful
             "no data" message when nothing has been logged for the
-            requested range), plus the parsed query, retrieved passages
-            and resolved citations for persistence.
+            requested range), plus the parsed query, retrieved passages,
+            resolved citations, and typed tool actions.
         """
         history = await get_coaching_history(user_id)
         # Independent I/O: the parse call and the context fan-out don't
@@ -559,11 +590,18 @@ class CoachingAgent:
             parse_query(message, history=history),
             _context_prompt(user_id, message),
         )
-        # Data fetch and guideline retrieval are independent too.
-        data, retrieved = await asyncio.gather(
+        active_caps = CAPABILITY_REGISTRY.resolve(user_id, parsed.domains)
+        # Data fetch, guideline retrieval, and capability context providers
+        # are independent, so overlap them.
+        data, retrieved, cap_contexts = await asyncio.gather(
             fetch_data(user_id, parsed),
             _retrieve_for(user_id, message) if parsed.needs_guidance else _none(),
+            _load_capability_contexts(user_id, active_caps),
         )
+        if cap_contexts:
+            context_prompt = "\n\n".join(
+                block for block in (context_prompt, *cap_contexts) if block
+            )
 
         micro_nutrients = [n for n in parsed.nutrients if n not in _MACRO_ALIASES]
 
@@ -578,6 +616,7 @@ class CoachingAgent:
                 parsed=parsed,
             )
 
+        actions: list[CoachAction] = []
         text = await generate_response(
             message,
             data,
@@ -585,12 +624,15 @@ class CoachingAgent:
             history=history,
             passages=retrieved,
             user_id=user_id,
+            domains=parsed.domains,
+            actions=actions,
         )
         return CoachingResult(
             message=text,
             parsed=parsed,
             retrieved=list(retrieved),
             citations=extract_citations(text, retrieved),
+            actions=actions,
         )
 
 

@@ -1,0 +1,75 @@
+"""Typed side-effect actions emitted by coach tools during a turn.
+
+Tools append actions to ``CoachDeps.actions`` on successful writes. The
+orchestrator serializes them onto the ``POST /meals/log`` response under
+``"actions"``, giving clients one stable envelope across capabilities.
+
+To add a new action type for a future capability (e.g. ``RoutineSavedAction``
+or ``HabitLoggedAction``):
+1. Subclass :class:`BaseCoachAction` with a unique ``kind: Literal["..."]``.
+2. Add the subclass to the :data:`CoachAction` discriminated union below.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class BaseCoachAction(BaseModel):
+    """Shared base for every typed action emitted by a coaching tool."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class MemorySavedAction(BaseCoachAction):
+    """A preference fact was saved to the user's profile."""
+
+    kind: Literal["memory_saved"] = "memory_saved"
+    fact: str
+    fact_kind: str
+
+
+class MemoryRemovedAction(BaseCoachAction):
+    """A preference fact was removed from the user's profile."""
+
+    kind: Literal["memory_removed"] = "memory_removed"
+    fact: str
+
+
+class DietSettingAction(BaseCoachAction):
+    """A diet setting chip was toggled on or off."""
+
+    kind: Literal["diet_setting_changed"] = "diet_setting_changed"
+    setting: str
+    on: bool
+
+
+CoachAction = Annotated[
+    MemorySavedAction | MemoryRemovedAction | DietSettingAction,
+    Field(discriminator="kind"),
+]
+
+
+def serialize_actions(actions: Sequence[CoachAction]) -> list[dict[str, Any]]:
+    """Serialize coach actions into JSON-safe dictionaries.
+
+    Args:
+        actions: Coach actions emitted during a turn.
+
+    Returns:
+        List of JSON-compatible dicts, each carrying its ``kind`` discriminator.
+    """
+    return [action.model_dump(mode="json") for action in actions]
+
+
+__all__ = [
+    "BaseCoachAction",
+    "CoachAction",
+    "DietSettingAction",
+    "MemoryRemovedAction",
+    "MemorySavedAction",
+    "serialize_actions",
+]

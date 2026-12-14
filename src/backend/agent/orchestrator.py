@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from opentelemetry import trace
 from pydantic import BaseModel, ConfigDict
 
+from backend.agent.actions import serialize_actions
 from backend.agent.coaching import CoachingAgent
 from backend.agent.coaching_store import save_coaching_response
 from backend.agent.graph import build_graph
@@ -641,6 +642,7 @@ async def _handle_coaching(
         span.set_attribute("needs_guidance", result.parsed.needs_guidance)
         span.set_attribute("retrieved_count", len(result.retrieved))
         span.set_attribute("citation_count", len(result.citations))
+        span.set_attribute("action_count", len(result.actions))
         span.set_attribute("response_id", response_id or "")
 
     response: dict[str, Any] = {
@@ -651,4 +653,6 @@ async def _handle_coaching(
     }
     if response_id is not None:
         response["response_id"] = response_id
+    if result.actions:
+        response["actions"] = serialize_actions(result.actions)
     return response

@@ -52,6 +52,9 @@ class UserGoal(Base):
     # Typical first-meal time ("HH:MM", 24h) captured during onboarding as a
     # behavioral implementation intention. Drives future reminder scheduling.
     first_meal_time: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Optional IANA timezone identifier (e.g. "America/New_York"); NULL falls
+    # back to tunables.day.timezone via core/nutrition_day.resolve_timezone().
+    timezone: Mapped[str | None] = mapped_column(Text, nullable=True)
     streak_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     llm_requests_used: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
@@ -565,7 +568,6 @@ class FoodCorrection(Base):
             name="ck_food_correction_method",
         ),
     )
-
 
 
 class GuidelineChunk(Base):

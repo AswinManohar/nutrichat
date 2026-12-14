@@ -154,59 +154,10 @@ def _goal_summary(goal_row: UserGoal | None) -> GoalSummary | None:
     )
 
 
-async def load_restrictions(user_id: str) -> ContextBundle:
-    """Load only what binds the coach's suggestions.
-
-    Used when :func:`build_context` fails, so that a Redis or embeddings
-    outage cannot strip diet settings, conditions or hard restrictions from
-    the prompt. Postgres only: the ``user_goal`` row, plus the profile's
-    restriction facts for users on the profile path. Today's totals are left
-    at their zero default and are not rendered by
-    :func:`build_restrictions_prompt`.
-
-    Args:
-        user_id: Supabase Auth UUID.
-
-    Returns:
-        A ContextBundle with ``goals`` and, on the profile path, the
-        restriction facts as ``profile``.
-    """
-    session_factory = get_session()
-    async with session_factory() as session:
-        goals = _goal_summary(await session.get(UserGoal, user_id))
-    use_profile = profile_active(user_id)
-    facts = (
-        [f for f in await load_profile(user_id) if f.kind == "restriction"]
-        if use_profile
-        else []
-    )
-    return ContextBundle(
-        today_totals=TodayTotals(),
-        goals=goals,
-        profile_active=use_profile,
-        profile=facts,
-    )
-
-
-async def build_context(user_id: str, user_message: str | None = None) -> ContextBundle:
-    """Assemble the context bundle for build_system_prompt().
-
-    Reads Redis today totals, Postgres goals + most recent weekly summary,
-    and the user's preferences: the whole curated profile plus staple foods
-    for users on the profile path (no embedding call), otherwise (when
-    `user_message` is given) the top-3 pgvector-relevant preference facts.
-
-    Args:
-        user_id: Supabase Auth UUID.
-        user_message: Latest user message, used to retrieve relevant
-            preferences via pgvector ANN. Omitted for flows (e.g. meal
-            logging) that don't need the preferences block.
-
-    Returns:
-        A populated ContextBundle.
-    """
-    today_totals = await get_today_totals(user_id)
-
+async def _fetch_goals_and_weekly(
+    user_id: str,
+) -> tuple[GoalSummary | None, WeeklyPattern | None]:
+    """Read the user's goal row and most recent weekly summary in one session."""
     session_factory = get_session()
     async with session_factory() as session:
         goals = _goal_summary(await session.get(UserGoal, user_id))
@@ -228,23 +179,98 @@ async def build_context(user_id: str, user_message: str | None = None) -> Contex
             if weekly_row
             else None
         )
+    return goals, weekly_pattern
+
+
+async def _fetch_goal_row(user_id: str) -> GoalSummary | None:
+    """Read only the user's ``user_goal`` row."""
+    session_factory = get_session()
+    async with session_factory() as session:
+        return _goal_summary(await session.get(UserGoal, user_id))
+
+
+async def load_restrictions(user_id: str) -> ContextBundle:
+    """Load only what binds the coach's suggestions.
+
+    Used when :func:`build_context` fails, so that a Redis or embeddings
+    outage cannot strip diet settings, conditions or hard restrictions from
+    the prompt. Postgres only: the ``user_goal`` row, plus the profile's
+    restriction facts for users on the profile path. Today's totals are left
+    at their zero default and are not rendered by
+    :func:`build_restrictions_prompt`.
+
+    Args:
+        user_id: Supabase Auth UUID.
+
+    Returns:
+        A ContextBundle with ``goals`` and, on the profile path, the
+        restriction facts as ``profile``.
+    """
+    use_profile = profile_active(user_id)
+    if use_profile:
+        goals, all_facts = await asyncio.gather(
+            _fetch_goal_row(user_id),
+            load_profile(user_id),
+        )
+        facts = [f for f in all_facts if f.kind == "restriction"]
+    else:
+        goals = await _fetch_goal_row(user_id)
+        facts = []
+    return ContextBundle(
+        today_totals=TodayTotals(),
+        goals=goals,
+        profile_active=use_profile,
+        profile=facts,
+    )
+
+
+async def build_context(user_id: str, user_message: str | None = None) -> ContextBundle:
+    """Assemble the context bundle for build_system_prompt().
+
+    Runs independent I/O in parallel via ``asyncio.gather``: Redis today
+    totals, Postgres goals + most recent weekly summary, and the user's
+    preferences (the whole curated profile plus staple foods on the profile
+    path, or top-3 pgvector-relevant preference facts when ``user_message``
+    is given on the legacy path).
+
+    Args:
+        user_id: Supabase Auth UUID.
+        user_message: Latest user message, used to retrieve relevant
+            preferences via pgvector ANN. Omitted for flows (e.g. meal
+            logging) that don't need the preferences block.
+
+    Returns:
+        A populated ContextBundle.
+    """
+    use_profile = profile_active(user_id)
+    preferences: list[str] = []
+    profile: list[MemoryFact] = []
+    staples: dict[str, list[str]] = {}
+
+    if use_profile:
+        today_totals, (goals, weekly_pattern), profile, staples = await asyncio.gather(
+            get_today_totals(user_id),
+            _fetch_goals_and_weekly(user_id),
+            load_profile(user_id),
+            fetch_staples(user_id),
+        )
+    elif user_message:
+        today_totals, (goals, weekly_pattern), preferences = await asyncio.gather(
+            get_today_totals(user_id),
+            _fetch_goals_and_weekly(user_id),
+            _fetch_preferences(user_id, user_message),
+        )
+    else:
+        today_totals, (goals, weekly_pattern) = await asyncio.gather(
+            get_today_totals(user_id),
+            _fetch_goals_and_weekly(user_id),
+        )
 
     # Mindful-mode users have no goals to reference; surface UL safety
     # breaches to the coaching agent instead.
     if goals is not None and goals.tracking_mode == "mindful":
         intake = await get_daily_intake(user_id, nutrition_today())
         goals.active_alerts = evaluate_safety(intake)
-
-    use_profile = profile_active(user_id)
-    preferences: list[str] = []
-    profile: list[MemoryFact] = []
-    staples: dict[str, list[str]] = {}
-    if use_profile:
-        profile, staples = await asyncio.gather(
-            load_profile(user_id), fetch_staples(user_id)
-        )
-    elif user_message:
-        preferences = await _fetch_preferences(user_id, user_message)
 
     return ContextBundle(
         today_totals=today_totals,

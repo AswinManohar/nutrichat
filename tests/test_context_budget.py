@@ -167,7 +167,7 @@ async def test_worst_case_coaching_input_fits_the_budget() -> None:
     message = "m" * _TUNABLES.token_limits.max_user_input_chars
 
     with (
-        patch("backend.agent.coaching.profile_active", return_value=True),
+        patch("backend.agent.capabilities.profile_active", return_value=True),
         coaching._response_agent.override(model=TestModel(call_tools=[])),
         capture_run_messages() as msgs,
     ):
