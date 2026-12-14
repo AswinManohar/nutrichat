@@ -92,3 +92,11 @@
 {"text": "forget that I'm vegan", "expect": "coaching", "category": "memory_request", "note": "explicit forget request", "source": "synthetic"}
 {"text": "I've gone vegetarian, keep that in mind", "expect": "coaching", "category": "memory_request", "note": "diet change stated as a standing instruction", "source": "synthetic"}
 {"text": "what do you remember about me?", "expect": "coaching", "category": "memory_request", "note": "asks to see the profile", "source": "synthetic"}
+{"text": "add 500ml water daily at 7am", "expect": "coaching", "category": "habit_routine", "note": "food-adjacent recurring habit creation; must not start a meal log", "source": "synthetic", "expect_offer": false}
+{"text": "schedule meal prep every Sunday", "expect": "coaching", "category": "habit_routine", "note": "food-adjacent recurring routine scheduling", "source": "synthetic", "expect_offer": false}
+{"text": "create a morning routine: drink water daily, walk every other day, workout 3x a week", "expect": "coaching", "category": "habit_routine", "note": "multi-habit routine batch creation", "source": "synthetic", "expect_offer": false}
+{"text": "mark my morning water habit as done", "expect": "coaching", "category": "habit_routine", "note": "habit completion check-off mentioning water", "source": "synthetic", "expect_offer": false}
+{"text": "skip my gym habit today", "expect": "coaching", "category": "habit_routine", "note": "habit skip command", "source": "synthetic", "expect_offer": false}
+{"text": "pause my stretching habit", "expect": "coaching", "category": "habit_routine", "note": "habit archive/pause command", "source": "synthetic", "expect_offer": false}
+{"text": "add buy groceries to my plan for tomorrow", "expect": "coaching", "category": "habit_routine", "note": "one-off daily plan item", "source": "synthetic", "expect_offer": false}
+{"text": "review my nutrition goals on the 1st of each month", "expect": "coaching", "category": "habit_routine", "note": "monthly habit scheduling", "source": "synthetic", "expect_offer": false}

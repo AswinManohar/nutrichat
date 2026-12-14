@@ -392,6 +392,8 @@ features:
   # Off on feat/android-app (#57): a composite dish arrives as ONE item with the
   # extractor's gram estimate; the user opts in via "Break into ingredients".
   auto_decompose_enabled: false
+  # Enables the plug-in habits & routines capability (agent/routine_tools.py).
+  habits_routines: true
 
 glide:
   # Fastino GLiDE (System One): one request per fresh text message answers
