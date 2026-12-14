@@ -70,6 +70,7 @@ _SKIP_DB = pytest.mark.skipif(
 @pytest_asyncio.fixture
 async def db_user() -> AsyncIterator[str]:
     """Create an isolated UserGoal row and clean it up via CASCADE on teardown."""
+    await dispose_engine()
     user_id = str(uuid.uuid4())
     session_factory = get_session()
     async with session_factory() as session:

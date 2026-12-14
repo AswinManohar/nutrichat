@@ -607,9 +607,16 @@ class CoachingAgent:
 
         # "How much sodium should I have?" names a nutrient but asks for a
         # recommendation, not a readback. When guideline passages came back,
-        # let the model answer from them instead of short-circuiting on the
-        # absence of logged data.
-        if micro_nutrients and not data.get("micronutrients") and not retrieved:
+        # or when the turn targets a non-nutrition capability (e.g. "start
+        # drinking water everyday" -> habits), let the response agent run
+        # instead of short-circuiting on the absence of logged nutrient data.
+        non_nutrition_domains = [d for d in parsed.domains if d != "nutrition"]
+        if (
+            micro_nutrients
+            and not data.get("micronutrients")
+            and not retrieved
+            and not non_nutrition_domains
+        ):
             names = ", ".join(_humanize_nutrient_name(n) for n in micro_nutrients)
             return CoachingResult(
                 message=f"I don't have data on {names} for that period.",

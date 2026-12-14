@@ -543,3 +543,56 @@ async def test_live_pool_50_concurrent_coroutines_and_user_timezone_column() -> 
             await session.commit()
     finally:
         await dispose_engine()
+
+
+async def test_micronutrient_short_circuit_skipped_for_non_nutrition_domains() -> None:
+    """Habit turns mentioning a nutrient like water must reach the response agent."""
+
+    def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[TextPart("Saved your daily water habit.")])
+
+    with (
+        patch(
+            "backend.agent.coaching.get_coaching_history",
+            new_callable=AsyncMock,
+            return_value=[],
+        ),
+        patch(
+            "backend.agent.coaching.build_context",
+            new_callable=AsyncMock,
+            return_value=ContextBundle(today_totals=TodayTotals()),
+        ),
+        patch(
+            "backend.agent.coaching.get_micronutrients_for_range",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        coaching._response_agent.override(model=FunctionModel(respond)),
+    ):
+        with patch(
+            "backend.agent.coaching.parse_query",
+            new_callable=AsyncMock,
+            return_value=QueryParsed(
+                time_range="today",
+                nutrients=["water_g"],
+                domains=["habits"],
+            ),
+        ):
+            habit_res = await CoachingAgent().handle(
+                USER, "I want to start drinking water everyday"
+            )
+        assert habit_res.message == "Saved your daily water habit."
+
+        with patch(
+            "backend.agent.coaching.parse_query",
+            new_callable=AsyncMock,
+            return_value=QueryParsed(
+                time_range="today",
+                nutrients=["water_g"],
+                domains=["nutrition"],
+            ),
+        ):
+            nutrition_res = await CoachingAgent().handle(
+                USER, "how much water did I drink today?"
+            )
+        assert "don't have data on water" in nutrition_res.message
