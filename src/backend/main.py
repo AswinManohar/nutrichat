@@ -15,6 +15,7 @@ from backend.api import (
     devices,
     foods,
     goals,
+    habits,
     integrations,
     meals,
     memory,
@@ -89,6 +90,7 @@ app.include_router(account.router)
 app.include_router(foods.router)
 app.include_router(coaching_feedback.router)
 app.include_router(memory.router)
+app.include_router(habits.router)
 
 if os.environ.get("TELEGRAM_USE_WEBHOOK", "false").lower() == "true":
     from backend.telegram.bot import setup_webhook
