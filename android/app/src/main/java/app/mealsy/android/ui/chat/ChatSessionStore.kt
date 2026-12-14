@@ -6,10 +6,12 @@ import app.mealsy.data.auth.SessionManager
 import app.mealsy.data.auth.SessionState
 import app.mealsy.data.offline.DroppedLogStore
 import app.mealsy.data.repo.ChatRepository
+import app.mealsy.data.repo.HabitsRepository
 import app.mealsy.data.repo.LogOutcome
 import app.mealsy.data.repo.MyMealsRepository
 import app.mealsy.data.repo.TurnResult
 import app.mealsy.domain.CardEditor
+import app.mealsy.domain.CoachAction
 import app.mealsy.domain.ConfirmationCard
 import app.mealsy.domain.FoodNameHumanizer
 import app.mealsy.domain.PastelTone
@@ -28,6 +30,7 @@ import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import java.io.IOException
 import java.time.Clock
+import java.time.LocalDate
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -78,6 +81,7 @@ class ChatSessionStore
         private val repository: ChatRepository,
         private val connectivity: ConnectivityObserver,
         private val myMealsRepository: MyMealsRepository,
+        private val habitsRepository: HabitsRepository,
         private val droppedLogStore: DroppedLogStore,
         private val sessionManager: SessionManager,
         @ApplicationScope private val scope: CoroutineScope,
@@ -116,6 +120,26 @@ class ChatSessionStore
         val toasts: SharedFlow<String> = _toasts
 
         /**
+         * One-shot composer draft handoff (from PlanScreen's "Plan with Olli",
+         * "Talk to Olli about it", or fading "Adjust with Olli"). Consumed by
+         * [ChatScreen] into the text field without auto-sending.
+         */
+        private val _draftPrefill = MutableStateFlow<String?>(null)
+        val draftPrefill: StateFlow<String?> = _draftPrefill.asStateFlow()
+
+        /** Queues a one-shot draft string for [ChatScreen]'s composer, or clears it when blank/null. */
+        fun setDraftPrefill(text: String?) {
+            _draftPrefill.value = text?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+        /** Returns and clears any pending composer draft prefill. */
+        fun consumeDraftPrefill(): String? {
+            val current = _draftPrefill.value
+            _draftPrefill.value = null
+            return current
+        }
+
+        /**
          * The last-observed session identity: a user id, [SIGNED_OUT_KEY], or
          * [UNSET_KEY] before the first [SessionState] is seen. Used purely to
          * detect a *change* of identity (sign-out, sign-in, or a same-device
@@ -138,6 +162,10 @@ class ChatSessionStore
 
         /** The most recently launched [attach] recovery job — exposed via [attach]'s return value for tests to join. */
         private var recoveryJob: Job = completedJob()
+
+        /** Most recent background habits refresh job — exposed internally so tests can [Job.join] it. */
+        internal var lastHabitsRefreshJob: Job = completedJob()
+            private set
 
         init {
             // Primary offline signal: with no pending card there may be no
@@ -193,10 +221,12 @@ class ChatSessionStore
             sessionJob = kotlinx.coroutines.SupervisorJob(scope.coroutineContext[Job])
             sessionScope = CoroutineScope(scope.coroutineContext + sessionJob)
             recoveryJob = completedJob()
+            lastHabitsRefreshJob = completedJob()
             _messages.value = emptyList()
             _sending.value = false
             _savingMeal.value = false
             _undoToast.value = null
+            _draftPrefill.value = null
             lastRemoved = null
             lastSwap = null
         }
@@ -350,10 +380,124 @@ class ChatSessionStore
         /** Dispatches a [TurnResult] from `send`/`sendPhoto` into the transcript. */
         private fun handleTurnResult(result: TurnResult) {
             when (result) {
-                is TurnResult.Reply -> appendCoach(result.message)
+                is TurnResult.Reply -> appendCoachReply(result)
                 is TurnResult.Card -> appendCard(result.card)
                 is TurnResult.UpgradeRequired -> appendUpgradeNotice(result.message)
             }
+        }
+
+        /**
+         * Appends a coach reply bubble followed by any inline habit/routine
+         * [ChatMsg.RoutineCard]s from [result.actions], and triggers an
+         * asynchronous [HabitsRepository.refreshAll] whenever a habit action
+         * landed so the Plan tab is immediately fresh.
+         */
+        private fun appendCoachReply(result: TurnResult.Reply) {
+            appendCoach(result.message, responseId = result.responseId)
+            var shouldRefreshHabits = false
+            result.actions.forEach { action ->
+                when (action) {
+                    is CoachAction.RoutineSaved -> {
+                        if (action.habits.isNotEmpty()) {
+                            appendRoutineCard(action)
+                        }
+                        shouldRefreshHabits = true
+                    }
+                    is CoachAction.HabitLogged -> {
+                        appendRoutineCard(action)
+                        shouldRefreshHabits = true
+                    }
+                    is CoachAction.HabitArchived -> {
+                        appendRoutineCard(action)
+                        shouldRefreshHabits = true
+                    }
+                    is CoachAction.MemorySaved,
+                    is CoachAction.MemoryRemoved,
+                    is CoachAction.DietSettingChanged,
+                    is CoachAction.Unknown,
+                    -> Unit
+                }
+            }
+            if (shouldRefreshHabits) {
+                triggerHabitsRefresh()
+            }
+        }
+
+        private fun appendRoutineCard(action: CoachAction) {
+            _messages.value = _messages.value + ChatMsg.RoutineCard(newId(), clock.millis(), action)
+        }
+
+        private fun triggerHabitsRefresh() {
+            val todayIso = LocalDate.now(clock).toString()
+            lastHabitsRefreshJob =
+                sessionScope.launch {
+                    try {
+                        habitsRepository.refreshAll(todayIso)
+                    } catch (exc: CancellationException) {
+                        throw exc
+                    } catch (_: Exception) {
+                        // Best-effort background refresh; PlanScreen also refreshes on resume.
+                    }
+                }
+        }
+
+        /**
+         * Reverts an inline [ChatMsg.RoutineCard]'s side effect via
+         * [habitsRepository]:
+         * - [CoachAction.RoutineSaved]: archives each created habit.
+         * - [CoachAction.HabitLogged]: deletes the recorded log for that date.
+         *
+         * Marks the card `undone = true` on success and emits a calm toast.
+         * Clears `undoing` on failure so the user can retry.
+         */
+        fun undoRoutineCard(msgId: String): Job? {
+            val msg = _messages.value.firstOrNull { it.id == msgId } as? ChatMsg.RoutineCard ?: return null
+            if (msg.undone || msg.undoing) return null
+            val action = msg.action
+            if (action !is CoachAction.RoutineSaved && action !is CoachAction.HabitLogged) return null
+
+            updateRoutineCard(msgId) { it.copy(undoing = true) }
+            return sessionScope.launch {
+                try {
+                    when (action) {
+                        is CoachAction.RoutineSaved -> {
+                            action.habits.map { it.habitId }.distinct().forEach { habitId ->
+                                habitsRepository.pauseHabit(habitId)
+                            }
+                            updateRoutineCard(msgId) { it.copy(undone = true, undoing = false) }
+                            _toasts.tryEmit("Removed from your plan.")
+                        }
+                        is CoachAction.HabitLogged -> {
+                            habitsRepository.uncheckHabit(action.habitId, action.logDate)
+                            updateRoutineCard(msgId) { it.copy(undone = true, undoing = false) }
+                            _toasts.tryEmit("Check-off undone.")
+                        }
+                        else -> Unit
+                    }
+                    _offline.value = false
+                    triggerHabitsRefresh()
+                } catch (exc: CancellationException) {
+                    updateRoutineCard(msgId) { it.copy(undoing = false) }
+                    throw exc
+                } catch (exc: IOException) {
+                    _offline.value = true
+                    updateRoutineCard(msgId) { it.copy(undoing = false) }
+                    _toasts.tryEmit("Couldn't reach Mealsy. Check your connection and try again.")
+                } catch (exc: Exception) {
+                    updateRoutineCard(msgId) { it.copy(undoing = false) }
+                    _toasts.tryEmit("Couldn't undo that. Try again.")
+                }
+            }
+        }
+
+        private fun updateRoutineCard(
+            msgId: String,
+            transform: (ChatMsg.RoutineCard) -> ChatMsg.RoutineCard,
+        ) {
+            _messages.value =
+                _messages.value.map { msg ->
+                    if (msg is ChatMsg.RoutineCard && msg.id == msgId) transform(msg) else msg
+                }
         }
 
         /** Fills in [ConfirmationCard.mealType] via [defaultMealCategory] when the wire left it "unspecified". */
@@ -555,7 +699,7 @@ class ChatSessionStore
                         is TurnResult.Card -> replaceActiveCard(result.card, CardState.Active)
                         is TurnResult.Reply -> {
                             stampActiveCard(CardState.NotLogged)
-                            appendCoach(result.message)
+                            appendCoachReply(result)
                         }
                         is TurnResult.UpgradeRequired -> {
                             stampActiveCard(CardState.NotLogged)
@@ -603,7 +747,7 @@ class ChatSessionStore
                         is TurnResult.Card -> replaceActiveCard(result.card, CardState.Active)
                         is TurnResult.Reply -> {
                             stampActiveCard(CardState.NotLogged)
-                            appendCoach(result.message)
+                            appendCoachReply(result)
                         }
                         is TurnResult.UpgradeRequired -> {
                             stampActiveCard(CardState.NotLogged)
@@ -644,7 +788,7 @@ class ChatSessionStore
                         is TurnResult.Card -> replaceActiveCard(result.card, CardState.Active)
                         is TurnResult.Reply -> {
                             stampActiveCard(CardState.NotLogged)
-                            appendCoach(result.message)
+                            appendCoachReply(result)
                         }
                         is TurnResult.UpgradeRequired -> {
                             stampActiveCard(CardState.NotLogged)
@@ -738,7 +882,7 @@ class ChatSessionStore
                     when (val result = repository.cancelCard()) {
                         is TurnResult.Reply -> {
                             stampActiveCard(CardState.Discarded)
-                            appendCoach(result.message)
+                            appendCoachReply(result)
                         }
                         is TurnResult.Card -> replaceActiveCard(result.card, CardState.Active)
                         is TurnResult.UpgradeRequired -> {
@@ -846,8 +990,10 @@ class ChatSessionStore
         private fun appendCoach(
             text: String,
             tags: List<MacroTag> = emptyList(),
+            responseId: String? = null,
         ) {
-            _messages.value = _messages.value + ChatMsg.Coach(newId(), clock.millis(), text, tags = tags)
+            _messages.value =
+                _messages.value + ChatMsg.Coach(newId(), clock.millis(), text, tags = tags, responseId = responseId)
         }
 
         private fun appendUpgradeNotice(text: String) {

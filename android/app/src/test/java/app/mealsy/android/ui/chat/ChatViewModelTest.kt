@@ -179,6 +179,7 @@ class ChatViewModelTest {
             repository,
             FakeOnlineConnectivityObserver(),
             app.mealsy.data.repo.MyMealsRepository(api, todayRefreshSignal, app.mealsy.data.repo.MyMealsRefreshSignal()),
+            app.mealsy.data.repo.HabitsRepository(api, fakeHabitCacheStore(), json),
             droppedLogStore,
             sessionManager,
             CoroutineScope(Dispatchers.Unconfined),

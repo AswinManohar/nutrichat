@@ -7,9 +7,11 @@ import app.mealsy.data.api.LogItemsRequest
 import app.mealsy.data.api.LogTurnRequest
 import app.mealsy.data.api.LogTurnResponse
 import app.mealsy.data.api.MealsyApi
+import app.mealsy.data.api.parseCoachActions
 import app.mealsy.data.api.toCard
 import app.mealsy.data.offline.PendingLogQueue
 import app.mealsy.domain.CardItem
+import app.mealsy.domain.CoachAction
 import app.mealsy.domain.ConfirmationCard
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,7 +42,11 @@ sealed interface TurnResult {
      *   branch. UI that gates a feedback affordance on it simply doesn't
      *   render when it's absent; no client-side fallback is needed.
      */
-    data class Reply(val message: String, val responseId: String? = null) : TurnResult
+    data class Reply(
+        val message: String,
+        val responseId: String? = null,
+        val actions: List<CoachAction> = emptyList(),
+    ) : TurnResult
 
     data class Card(val card: ConfirmationCard) : TurnResult
 
@@ -345,13 +351,17 @@ class ChatRepository
                 pendingConfirmation = null
                 return TurnResult.Card(card)
             }
-            if (!response.paused && response.items.isEmpty()) {
+            if (!response.paused && response.items.isEmpty() && response.actions.isEmpty()) {
                 val quota = runCatching { api.quota() }.getOrNull()
                 if (quota != null && quota.remaining <= 0) {
                     return TurnResult.UpgradeRequired(UPGRADE_SAFE_MESSAGE)
                 }
             }
-            return TurnResult.Reply(stripUrls(response.message), response.responseId)
+            return TurnResult.Reply(
+                message = stripUrls(response.message),
+                responseId = response.responseId,
+                actions = parseCoachActions(response.actions),
+            )
         }
     }
 

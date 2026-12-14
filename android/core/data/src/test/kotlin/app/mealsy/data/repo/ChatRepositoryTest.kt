@@ -7,7 +7,9 @@ import app.mealsy.data.api.TokenProvider
 import app.mealsy.data.offline.PendingLogQueue
 import app.mealsy.domain.CardEditor
 import app.mealsy.domain.CardItem
+import app.mealsy.domain.CoachAction
 import app.mealsy.domain.ConfirmationCard
+import app.mealsy.domain.RoutineHabitSummary
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -793,6 +795,70 @@ class ChatRepositoryTest {
 
             val body = server.takeRequest().body.readUtf8()
             assertFalse(body.contains("comment"))
+        }
+
+    // --- CoachAction envelope on POST /meals/log ----------------------------
+
+    @Test
+    fun `Reply actions parses typed coach actions and unknown future kinds`() =
+        runBlocking {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "status": "success",
+                      "message": "Added your morning routine.",
+                      "paused": false,
+                      "items": [],
+                      "actions": [
+                        {
+                          "kind": "routine_saved",
+                          "routine_name": "Morning",
+                          "habits": [
+                            {
+                              "habit_id": "h-1",
+                              "title": "Morning water",
+                              "schedule_label": "Daily · 07:00",
+                              "entry_kind": "habit",
+                              "category": "hydration"
+                            }
+                          ]
+                        },
+                        {
+                          "kind": "sleep_logged",
+                          "hours": 7.5
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+            )
+            val repository = buildRepository()
+
+            val result = repository.sendTurn("add morning water at 7am")
+
+            assertTrue(result is TurnResult.Reply)
+            val reply = result as TurnResult.Reply
+            assertEquals("Added your morning routine.", reply.message)
+            assertEquals(
+                listOf(
+                    CoachAction.RoutineSaved(
+                        routineName = "Morning",
+                        habits =
+                            listOf(
+                                RoutineHabitSummary(
+                                    habitId = "h-1",
+                                    title = "Morning water",
+                                    scheduleLabel = "Daily · 07:00",
+                                    entryKind = "habit",
+                                    category = "hydration",
+                                ),
+                            ),
+                    ),
+                    CoachAction.Unknown("sleep_logged"),
+                ),
+                reply.actions,
+            )
         }
 
     private fun pausedCardBody(foodName: String = "egg"): String =

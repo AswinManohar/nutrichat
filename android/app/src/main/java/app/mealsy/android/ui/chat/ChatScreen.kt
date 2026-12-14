@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -84,6 +85,8 @@ import app.mealsy.android.design.components.ChatBubbleAuthor
 import app.mealsy.android.design.components.ChatBubbleTextStyle
 import app.mealsy.android.design.components.InkToast
 import app.mealsy.android.design.components.MarkdownText
+import app.mealsy.android.design.components.RoutineSummaryCard
+import app.mealsy.android.design.components.RoutineSummaryItem
 import app.mealsy.android.design.components.TagChip
 import app.mealsy.android.design.components.TagTone
 import app.mealsy.android.design.components.TypingIndicator
@@ -96,12 +99,14 @@ import app.mealsy.android.design.theme.MealsyTheme
 import app.mealsy.android.design.theme.MealsyType
 import app.mealsy.android.design.theme.mealsyTween
 import app.mealsy.android.design.theme.motionDurationMs
+import app.mealsy.domain.CoachAction
 import app.mealsy.domain.PastelTone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -128,6 +133,7 @@ private val COACH_AVATAR_GUTTER = 34.dp
 fun ChatScreen(
     quickLog: Boolean = false,
     onBack: () -> Unit = {},
+    onOpenPlan: () -> Unit = {},
     viewModel: ChatViewModel = hiltViewModel(),
 ) {
     val messages by viewModel.messages.collectAsStateWithLifecycle()
@@ -135,12 +141,19 @@ fun ChatScreen(
     val offline by viewModel.offline.collectAsStateWithLifecycle()
     val savingMeal by viewModel.savingMeal.collectAsStateWithLifecycle()
     val undoToast by viewModel.undoToast.collectAsStateWithLifecycle()
+    val draftPrefill by viewModel.draftPrefill.collectAsStateWithLifecycle()
 
     var input by remember { mutableStateOf("") }
     var showCameraSheet by remember { mutableStateOf(false) }
     var revealedTimestampIds by remember { mutableStateOf(emptySet<String>()) }
 
     val inputFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(draftPrefill) {
+        val prefill = draftPrefill ?: return@LaunchedEffect
+        input = prefill
+        viewModel.consumeDraftPrefill()
+        runCatching { inputFocusRequester.requestFocus() }
+    }
     var quickLogConsumed by rememberSaveable { mutableStateOf(false) }
     var showQuickLogToast by remember { mutableStateOf(false) }
     LaunchedEffect(quickLog) {
@@ -274,6 +287,8 @@ fun ChatScreen(
                             onCancel = viewModel::cancel,
                             onSaveAsMyMeal = viewModel::onSaveAsMyMeal,
                             onFeedback = viewModel::submitFeedback,
+                            onOpenPlan = onOpenPlan,
+                            onUndoRoutineCard = { msgId -> viewModel.undoRoutineCard(msgId) },
                             isFirstInRun = isFirstInRun,
                             isLastInRun = isLastInRun,
                             showTimestamp = msg.id in revealedTimestampIds,
@@ -410,6 +425,7 @@ private fun authorRunKeyOf(msg: ChatMsg): String =
                 is CardState.NotLogged, is CardState.Discarded -> "collapsed:${msg.id}"
             }
         is ChatMsg.UpgradeNotice -> "notice:${msg.id}"
+        is ChatMsg.RoutineCard -> "routine:${msg.id}"
     }
 
 private fun formatTimestamp(epochMillis: Long): String {
@@ -591,6 +607,8 @@ internal fun ChatMessageRow(
     onSaveAsMyMeal: (String) -> Unit,
     onFeedback: (String, Int) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenPlan: () -> Unit = {},
+    onUndoRoutineCard: (String) -> Unit = {},
     isFirstInRun: Boolean = true,
     isLastInRun: Boolean = true,
     showTimestamp: Boolean = false,
@@ -791,6 +809,116 @@ internal fun ChatMessageRow(
                     }
                 }
             }
+
+            is ChatMsg.RoutineCard ->
+                RoutineActionCardRow(
+                    msg = msg,
+                    onOpenPlan = onOpenPlan,
+                    onUndo = { onUndoRoutineCard(msg.id) },
+                )
+        }
+    }
+}
+
+private val ROUTINE_CARD_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+
+private fun formatShortIsoDate(dateIso: String): String =
+    runCatching { LocalDate.parse(dateIso).format(ROUTINE_CARD_DATE_FORMATTER) }.getOrDefault(dateIso)
+
+/**
+ * Renders an inline [RoutineSummaryCard] below Olli's coach bubble for habit
+ * and routine side-effect actions (`RoutineSaved`, `HabitLogged`,
+ * `HabitArchived`). Once undone, the secondary Undo pill is hidden and replaced
+ * with a quiet muted "Undone" label.
+ */
+@Composable
+private fun RoutineActionCardRow(
+    msg: ChatMsg.RoutineCard,
+    onOpenPlan: () -> Unit,
+    onUndo: () -> Unit,
+) {
+    val colors = MealsyTheme.colors
+    val eyebrow: String
+    val items: List<RoutineSummaryItem>
+    val undoable: Boolean
+
+    when (val action = msg.action) {
+        is CoachAction.RoutineSaved -> {
+            val routineName = action.routineName?.takeIf { it.isNotBlank() }
+            eyebrow =
+                when {
+                    routineName != null ->
+                        stringResource(R.string.chat_routine_saved_named_eyebrow, routineName)
+                    action.habits.isNotEmpty() ->
+                        pluralStringResource(
+                            R.plurals.chat_routine_saved_count_eyebrow,
+                            action.habits.size,
+                            action.habits.size,
+                        )
+                    else -> stringResource(R.string.chat_routine_saved_eyebrow)
+                }
+            items =
+                action.habits.map { habit ->
+                    RoutineSummaryItem(
+                        title = habit.title,
+                        scheduleLabel = habit.scheduleLabel,
+                    )
+                }
+            undoable = true
+        }
+        is CoachAction.HabitLogged -> {
+            eyebrow = stringResource(R.string.chat_habit_logged_eyebrow)
+            val shortDate = formatShortIsoDate(action.logDate)
+            val statusLabel =
+                when (action.status.lowercase(Locale.US)) {
+                    "done" -> stringResource(R.string.chat_habit_logged_done_date, shortDate)
+                    "skipped" -> stringResource(R.string.chat_habit_logged_skipped_date, shortDate)
+                    else -> shortDate
+                }
+            items = listOf(RoutineSummaryItem(title = action.title, scheduleLabel = statusLabel))
+            undoable = true
+        }
+        is CoachAction.HabitArchived -> {
+            eyebrow = stringResource(R.string.chat_habit_archived_eyebrow)
+            items =
+                listOf(
+                    RoutineSummaryItem(
+                        title = action.title,
+                        scheduleLabel = stringResource(R.string.chat_habit_archived_status),
+                    ),
+                )
+            undoable = false
+        }
+        is CoachAction.MemorySaved,
+        is CoachAction.MemoryRemoved,
+        is CoachAction.DietSettingChanged,
+        is CoachAction.Unknown,
+        -> return
+    }
+
+    val undoLabel =
+        when {
+            !undoable || msg.undone -> null
+            msg.undoing -> stringResource(R.string.chat_routine_undoing)
+            else -> stringResource(R.string.chat_routine_undo)
+        }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        RoutineSummaryCard(
+            eyebrow = eyebrow,
+            items = items,
+            openPlanLabel = stringResource(R.string.chat_routine_open_plan),
+            onOpenPlan = onOpenPlan,
+            undoLabel = undoLabel,
+            onUndo = if (undoLabel != null) onUndo else null,
+        )
+        if (msg.undone) {
+            Text(
+                text = stringResource(R.string.chat_routine_undone),
+                style = MealsyType.label,
+                color = colors.muted,
+                modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+            )
         }
     }
 }

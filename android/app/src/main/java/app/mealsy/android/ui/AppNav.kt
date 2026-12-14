@@ -41,6 +41,7 @@ import app.mealsy.android.design.theme.MealsyTheme
 import app.mealsy.android.di.AppVersionCode
 import app.mealsy.android.push.PushRegistrar
 import app.mealsy.android.ui.chat.ChatScreen
+import app.mealsy.android.ui.chat.ChatSessionStore
 import app.mealsy.android.ui.gate.UpdateRequiredScreen
 import app.mealsy.android.ui.home.HomeScreen
 import app.mealsy.android.ui.login.LoginScreen
@@ -386,6 +387,22 @@ internal fun MealsyBottomBar(
 }
 
 /**
+ * Thin Hilt bridge allowing [AppNav] to stage a one-shot composer prefill on
+ * the singleton [ChatSessionStore] when handing off from Plan to Chat (e.g.
+ * "Plan with Olli" or "Adjust with Olli").
+ */
+@HiltViewModel
+class ChatDraftHandoffViewModel
+    @Inject
+    constructor(
+        private val chatSessionStore: ChatSessionStore,
+    ) : ViewModel() {
+        fun setDraftPrefill(prefill: String?) {
+            chatSessionStore.setDraftPrefill(prefill)
+        }
+    }
+
+/**
  * App-level navigation host.
  *
  * On startup, blocks on the version gate ([AppNavViewModel.gateState]); once
@@ -413,6 +430,7 @@ fun AppNav(
     onPlanWithOlli: ((prefill: String?) -> Unit)? = null,
 ) {
     val viewModel: AppNavViewModel = hiltViewModel()
+    val chatHandoff: ChatDraftHandoffViewModel = hiltViewModel()
     val gateState by viewModel.gateState.collectAsStateWithLifecycle()
 
     when (gateState) {
@@ -525,6 +543,7 @@ fun AppNav(
                                     if (onPlanWithOlli != null) {
                                         onPlanWithOlli(prefill)
                                     } else {
+                                        chatHandoff.setDraftPrefill(prefill)
                                         navController.navigate(ROUTE_CHAT) {
                                             popUpTo(ROUTE_HOME) {
                                                 saveState = true
@@ -561,6 +580,16 @@ fun AppNav(
                                 onBack = {
                                     if (!navController.popBackStack(ROUTE_HOME, inclusive = false)) {
                                         navController.navigate(ROUTE_HOME) { launchSingleTop = true }
+                                    }
+                                },
+                                onOpenPlan = {
+                                    navController.navigate(ROUTE_PLAN) {
+                                        popUpTo(ROUTE_HOME) {
+                                            saveState = true
+                                            inclusive = false
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
                                     }
                                 },
                             )

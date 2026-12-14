@@ -47,6 +47,23 @@
     <string name="chat_card_not_logged">Not logged</string>
     <string name="chat_card_discarded">Discarded — nothing logged.</string>
 
+    <!-- Chat: inline routine & habit action cards -->
+    <string name="chat_routine_saved_eyebrow">Routine saved</string>
+    <string name="chat_routine_saved_named_eyebrow">Routine saved · %1$s</string>
+    <plurals name="chat_routine_saved_count_eyebrow">
+        <item quantity="one">Routine saved · %1$d habit</item>
+        <item quantity="other">Routine saved · %1$d habits</item>
+    </plurals>
+    <string name="chat_habit_logged_eyebrow">Habit logged</string>
+    <string name="chat_habit_logged_done_date">Done · %1$s</string>
+    <string name="chat_habit_logged_skipped_date">Skipped · %1$s</string>
+    <string name="chat_habit_archived_eyebrow">Habit paused</string>
+    <string name="chat_habit_archived_status">Paused</string>
+    <string name="chat_routine_open_plan">Open Plan</string>
+    <string name="chat_routine_undo">Undo</string>
+    <string name="chat_routine_undoing">Undoing…</string>
+    <string name="chat_routine_undone">Undone</string>
+
     <!-- Confirm card -->
     <string name="confirm_card_eyebrow">CONFIRM MEAL</string>
     <string name="confirm_card_log_this_as">Log this as</string>

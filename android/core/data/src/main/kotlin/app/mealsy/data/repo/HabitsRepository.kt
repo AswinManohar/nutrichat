@@ -21,6 +21,8 @@ import app.mealsy.domain.HabitLogStatus
 import app.mealsy.domain.HabitUpdateDraft
 import app.mealsy.domain.Routine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +30,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -116,6 +119,29 @@ class HabitsRepository
             persistHeatmaps(days, fresh)
             return fresh
         }
+
+        /**
+         * Refreshes the daily plan for [dateIso] and active habit heatmaps in
+         * parallel so the Plan tab reflects mutations made outside PlanScreen
+         * (for example, habits created or checked off in Chat).
+         */
+        suspend fun refreshAll(dateIso: String = LocalDate.now().toString()) {
+            coroutineScope {
+                val planDeferred = async { refreshPlan(dateIso) }
+                val heatmapsDeferred = async { refreshHeatmaps() }
+                planDeferred.await()
+                heatmapsDeferred.await()
+            }
+        }
+
+        /**
+         * Clears a previously recorded completion or skip for [habitId] on [dateIso]
+         * (for example, when undoing a [app.mealsy.domain.CoachAction.HabitLogged] card).
+         */
+        suspend fun uncheckHabit(
+            habitId: String,
+            dateIso: String,
+        ) = toggleHabitDone(habitId = habitId, dateIso = dateIso, targetDone = false)
 
         /**
          * Optimistically marks [habitId] as done (`targetDone = true`) or clears

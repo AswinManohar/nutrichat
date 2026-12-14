@@ -1,0 +1,520 @@
+package app.mealsy.android.ui.chat
+
+import app.mealsy.android.util.ConnectivityObserver
+import app.mealsy.data.api.AuthInterceptor
+import app.mealsy.data.api.MealsyApi
+import app.mealsy.data.api.TokenProvider
+import app.mealsy.data.auth.AuthGateway
+import app.mealsy.data.auth.ProfileMetadata
+import app.mealsy.data.auth.SessionManager
+import app.mealsy.data.auth.SessionState
+import app.mealsy.data.offline.DroppedLogStore
+import app.mealsy.data.offline.PendingLogQueue
+import app.mealsy.data.repo.ChatRepository
+import app.mealsy.data.repo.HabitsRepository
+import app.mealsy.data.repo.MyMealsRefreshSignal
+import app.mealsy.data.repo.MyMealsRepository
+import app.mealsy.data.repo.TodayRefreshSignal
+import app.mealsy.domain.CoachAction
+import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import retrofit2.Retrofit
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.concurrent.CopyOnWriteArrayList
+
+private class RoutineTestConnectivity : ConnectivityObserver {
+    override val isOnline: Flow<Boolean> = flowOf(true)
+}
+
+private class RoutineTestAuthGateway(initial: SessionState = SessionState.SignedIn("user-1")) : AuthGateway {
+    override val sessionState = MutableStateFlow(initial)
+
+    override suspend fun signInWithMagicLink(email: String) = Unit
+
+    override suspend fun signInWithGoogle(activity: android.app.Activity) = Unit
+
+    override suspend fun refreshCurrentSession(): String? = null
+
+    override fun currentAccessTokenOrNull(): String? = null
+
+    override suspend fun signOut() = Unit
+
+    override suspend fun updateProfileMetadata(
+        firstName: String,
+        goalFocus: String,
+    ) = Unit
+
+    override suspend fun currentProfileMetadata(): ProfileMetadata? = null
+}
+
+private class RoutineTestPendingQueue : PendingLogQueue {
+    override suspend fun enqueue(
+        clientRequestId: String,
+        payloadJson: String,
+    ) = Unit
+}
+
+private class RoutineTestDroppedStore : DroppedLogStore {
+    override suspend fun markDropped() = Unit
+
+    override suspend fun consumeDropped(): Int = 0
+}
+
+/**
+ * Unit tests for PR-6 [ChatSessionStore] behaviors: inline [ChatMsg.RoutineCard]
+ * emission, background [HabitsRepository.refreshAll], [ChatSessionStore.undoRoutineCard]
+ * rollback, forward-compatible unknown action handling, and one-shot `draftPrefill`.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatSessionStoreTest {
+    private lateinit var server: MockWebServer
+    private val json =
+        Json {
+            ignoreUnknownKeys = true
+            explicitNulls = false
+        }
+    private val fixedClock = Clock.fixed(Instant.parse("2026-12-14T10:00:00Z"), ZoneOffset.UTC)
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        server = MockWebServer()
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+        Dispatchers.resetMain()
+    }
+
+    private fun buildApi(): MealsyApi {
+        val client =
+            OkHttpClient.Builder()
+                .addInterceptor(AuthInterceptor(TokenProvider { "token" }))
+                .build()
+        return Retrofit.Builder()
+            .baseUrl(server.url("/"))
+            .client(client)
+            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            .build()
+            .create(MealsyApi::class.java)
+    }
+
+    private fun buildFixture(
+        authGateway: RoutineTestAuthGateway = RoutineTestAuthGateway(),
+        clock: Clock = fixedClock,
+    ): Pair<ChatSessionStore, HabitsRepository> {
+        val api = buildApi()
+        val todaySignal = TodayRefreshSignal()
+        val chatRepo =
+            ChatRepository(
+                api = api,
+                conversationIdStore = fakeConversationIdStore(),
+                pendingLogQueue = RoutineTestPendingQueue(),
+                json = json,
+                todayRefreshSignal = todaySignal,
+            )
+        val habitsRepo = HabitsRepository(api, fakeHabitCacheStore(), json)
+        val store =
+            ChatSessionStore(
+                repository = chatRepo,
+                connectivity = RoutineTestConnectivity(),
+                myMealsRepository = MyMealsRepository(api, todaySignal, MyMealsRefreshSignal()),
+                habitsRepository = habitsRepo,
+                droppedLogStore = RoutineTestDroppedStore(),
+                sessionManager = SessionManager(authGateway),
+                scope = CoroutineScope(Dispatchers.Unconfined),
+                clock = clock,
+            )
+        return store to habitsRepo
+    }
+
+    @Test
+    fun `routine_saved appends RoutineCard after Coach bubble and refreshes HabitsRepository`() =
+        runBlocking {
+            val paths = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        paths.add("${request.method} $path")
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(ROUTINE_SAVED_REPLY)
+                            path.startsWith("/habits/plan") ->
+                                MockResponse().setResponseCode(200).setBody(SAMPLE_PLAN_BODY)
+                            path.startsWith("/habits/heatmap") ->
+                                MockResponse().setResponseCode(200).setBody(SAMPLE_HEATMAP_BODY)
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, habitsRepo) = buildFixture()
+            store.attach().join()
+
+            store.send("Build me a morning routine").join()
+            store.lastHabitsRefreshJob.join()
+
+            val msgs = store.messages.value
+            assertEquals(3, msgs.size)
+            assertTrue(msgs[0] is ChatMsg.User)
+            assertTrue(msgs[1] is ChatMsg.Coach)
+            val routineCard = msgs[2] as ChatMsg.RoutineCard
+            val saved = routineCard.action as CoachAction.RoutineSaved
+            assertEquals("Morning", saved.routineName)
+            assertEquals(listOf("h-1", "h-2"), saved.habits.map { it.habitId })
+            assertFalse(routineCard.undone)
+            assertFalse(routineCard.undoing)
+
+            // HabitsRepository was refreshed asynchronously for the Plan tab.
+            assertTrue(paths.any { it == "GET /habits/plan?date=2026-12-14" })
+            assertTrue(paths.any { it.startsWith("GET /habits/heatmap") })
+            assertNotNull(habitsRepo.plansByDate.value["2026-12-14"])
+            assertNotNull(habitsRepo.heatmaps.value)
+        }
+
+    @Test
+    fun `undoRoutineCard for RoutineSaved archives all created habits and marks card undone`() =
+        runBlocking {
+            val archivedIds = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(ROUTINE_SAVED_REPLY)
+                            request.method == "DELETE" && path.startsWith("/habits/") -> {
+                                archivedIds.add(path.removePrefix("/habits/"))
+                                MockResponse().setResponseCode(204)
+                            }
+                            path.startsWith("/habits/plan") ->
+                                MockResponse().setResponseCode(200).setBody(SAMPLE_PLAN_BODY)
+                            path.startsWith("/habits/heatmap") ->
+                                MockResponse().setResponseCode(200).setBody(SAMPLE_HEATMAP_BODY)
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+            store.send("Build me a morning routine").join()
+            store.lastHabitsRefreshJob.join()
+
+            val card = store.messages.value.last() as ChatMsg.RoutineCard
+            val toastDeferred = async { withTimeoutOrNull(1_000) { store.toasts.first() } }
+            yield()
+
+            store.undoRoutineCard(card.id)?.join()
+            store.lastHabitsRefreshJob.join()
+
+            assertEquals(listOf("h-1", "h-2"), archivedIds)
+            val updated = store.messages.value.last() as ChatMsg.RoutineCard
+            assertTrue(updated.undone)
+            assertFalse(updated.undoing)
+            assertEquals("Removed from your plan.", toastDeferred.await())
+
+            // Second tap on an already-undone card is a no-op.
+            assertNull(store.undoRoutineCard(card.id))
+        }
+
+    @Test
+    fun `undoRoutineCard for HabitLogged deletes the habit log and marks card undone`() =
+        runBlocking {
+            val deletedLogPaths = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(HABIT_LOGGED_REPLY)
+                            request.method == "DELETE" && path.contains("/logs/") -> {
+                                deletedLogPaths.add(path)
+                                MockResponse().setResponseCode(204)
+                            }
+                            path.startsWith("/habits/plan") ->
+                                MockResponse().setResponseCode(200).setBody(SAMPLE_PLAN_BODY)
+                            path.startsWith("/habits/heatmap") ->
+                                MockResponse().setResponseCode(200).setBody(SAMPLE_HEATMAP_BODY)
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+            store.send("I drank my morning water").join()
+            store.lastHabitsRefreshJob.join()
+
+            val card = store.messages.value.last() as ChatMsg.RoutineCard
+            assertTrue(card.action is CoachAction.HabitLogged)
+
+            store.undoRoutineCard(card.id)?.join()
+            store.lastHabitsRefreshJob.join()
+
+            assertEquals(listOf("/habits/h-1/logs/2026-12-14"), deletedLogPaths)
+            val updated = store.messages.value.last() as ChatMsg.RoutineCard
+            assertTrue(updated.undone)
+            assertFalse(updated.undoing)
+        }
+
+    @Test
+    fun `undoRoutineCard reverts undoing state on failure so user can retry`() =
+        runBlocking {
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(ROUTINE_SAVED_REPLY)
+                            request.method == "DELETE" && path.startsWith("/habits/") ->
+                                MockResponse().setResponseCode(500)
+                            path.startsWith("/habits/plan") ->
+                                MockResponse().setResponseCode(200).setBody(SAMPLE_PLAN_BODY)
+                            path.startsWith("/habits/heatmap") ->
+                                MockResponse().setResponseCode(200).setBody(SAMPLE_HEATMAP_BODY)
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+            store.send("Build me a morning routine").join()
+            store.lastHabitsRefreshJob.join()
+
+            val card = store.messages.value.last() as ChatMsg.RoutineCard
+            store.undoRoutineCard(card.id)?.join()
+
+            val afterFail = store.messages.value.last() as ChatMsg.RoutineCard
+            assertFalse(afterFail.undone)
+            assertFalse(afterFail.undoing)
+        }
+
+    @Test
+    fun `unknown future action does not emit a RoutineCard or trigger habits refresh`() =
+        runBlocking {
+            val habitRequests = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        if (path.startsWith("/habits")) habitRequests.add(path)
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(UNKNOWN_ACTION_REPLY)
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+
+            store.send("Logged 8 hours of sleep").join()
+            store.lastHabitsRefreshJob.join()
+
+            assertEquals(2, store.messages.value.size)
+            assertTrue(store.messages.value.none { it is ChatMsg.RoutineCard })
+            assertTrue(habitRequests.isEmpty())
+        }
+
+    @Test
+    fun `draftPrefill is one-shot and clears on consume or sign-out`() =
+        runBlocking {
+            val auth = RoutineTestAuthGateway(SessionState.SignedIn("user-1"))
+            val (store, _) = buildFixture(authGateway = auth)
+
+            assertNull(store.draftPrefill.value)
+
+            store.setDraftPrefill("  Help me adjust my Morning water habit  ")
+            assertEquals("Help me adjust my Morning water habit", store.draftPrefill.value)
+
+            assertEquals("Help me adjust my Morning water habit", store.consumeDraftPrefill())
+            assertNull(store.draftPrefill.value)
+            assertNull(store.consumeDraftPrefill())
+
+            // Blank strings normalize to null.
+            store.setDraftPrefill("   ")
+            assertNull(store.draftPrefill.value)
+
+            // Sign-out clears any pending draft prefill.
+            store.setDraftPrefill("Plan a morning routine")
+            assertEquals("Plan a morning routine", store.draftPrefill.value)
+            auth.sessionState.value = SessionState.SignedOut
+            assertNull(store.draftPrefill.value)
+        }
+
+    private companion object {
+        const val EMPTY_PENDING_BODY = """{"status":"success","message":"","paused":false,"items":[]}"""
+
+        val ROUTINE_SAVED_REPLY =
+            """
+            {
+              "status": "success",
+              "message": "Saved your morning routine with two habits.",
+              "paused": false,
+              "items": [],
+              "actions": [
+                {
+                  "kind": "routine_saved",
+                  "routine_name": "Morning",
+                  "habits": [
+                    {
+                      "habit_id": "h-1",
+                      "title": "Morning water",
+                      "schedule_label": "Daily · 07:00",
+                      "entry_kind": "habit",
+                      "category": "hydration"
+                    },
+                    {
+                      "habit_id": "h-2",
+                      "title": "Evening walk",
+                      "schedule_label": "Every other day",
+                      "entry_kind": "habit",
+                      "category": "movement"
+                    }
+                  ]
+                }
+              ]
+            }
+            """.trimIndent()
+
+        val HABIT_LOGGED_REPLY =
+            """
+            {
+              "status": "success",
+              "message": "Checked off Morning water for today.",
+              "paused": false,
+              "items": [],
+              "actions": [
+                {
+                  "kind": "habit_logged",
+                  "habit_id": "h-1",
+                  "title": "Morning water",
+                  "log_date": "2026-12-14",
+                  "status": "done"
+                }
+              ]
+            }
+            """.trimIndent()
+
+        val UNKNOWN_ACTION_REPLY =
+            """
+            {
+              "status": "success",
+              "message": "Noted your sleep.",
+              "paused": false,
+              "items": [],
+              "actions": [
+                {"kind": "sleep_logged", "hours": 8.0},
+                {"kind": "memory_saved", "fact": "Sleeps 8 hours", "fact_kind": "preference"}
+              ]
+            }
+            """.trimIndent()
+
+        val SAMPLE_PLAN_BODY =
+            """
+            {
+              "date": "2026-12-14",
+              "timezone": "UTC",
+              "completed_count": 0,
+              "skipped_count": 0,
+              "total_count": 1,
+              "items": [
+                {
+                  "habit": {
+                    "id": "h-1",
+                    "entry_kind": "habit",
+                    "title": "Morning water",
+                    "category": "hydration",
+                    "schedule_kind": "daily",
+                    "schedule_label": "Daily · 07:00",
+                    "scheduled_time": "07:00:00",
+                    "source": "coach",
+                    "active_from": "2026-12-14",
+                    "sort_order": 0
+                  },
+                  "status": null
+                }
+              ]
+            }
+            """.trimIndent()
+
+        val SAMPLE_HEATMAP_BODY =
+            """
+            {
+              "habits": [
+                {
+                  "habit": {
+                    "id": "h-1",
+                    "entry_kind": "habit",
+                    "title": "Morning water",
+                    "category": "hydration",
+                    "schedule_kind": "daily",
+                    "schedule_label": "Daily · 07:00",
+                    "scheduled_time": "07:00:00",
+                    "source": "coach",
+                    "active_from": "2026-12-14",
+                    "sort_order": 0
+                  },
+                  "rhythm_label": "Daily · New habit",
+                  "pulse": {
+                    "kind": "new",
+                    "message": "Fresh start. One check-off gets it rolling.",
+                    "missed_consecutive": 0,
+                    "can_adjust": false
+                  },
+                  "cells": [
+                    {"date": "2026-12-14", "state": "missed"}
+                  ]
+                }
+              ]
+            }
+            """.trimIndent()
+    }
+}
