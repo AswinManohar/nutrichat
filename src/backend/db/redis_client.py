@@ -21,6 +21,7 @@ _COACHING_HISTORY_TURNS = _TUNABLES.memory.coaching_history_turns
 _COACHING_HISTORY_TTL_S = _TUNABLES.memory.coaching_history_ttl_s
 _COACHING_HISTORY_MAX_CHARS = _TUNABLES.memory.coaching_history_max_chars
 _STAPLES_CACHE_TTL_S = _TUNABLES.memory.staples_cache_ttl_s
+_HABIT_SUMMARY_TTL_S = 86400
 
 # Global connection pool
 _redis_pool: redis.Redis | None = None
@@ -242,3 +243,71 @@ async def set_cached_staples(user_id: str, staples: dict[str, list[str]]) -> Non
         )
     except (RedisError, OSError) as exc:
         logger.warning("staples cache write failed for %s: %s", user_id, exc)
+
+
+# ---------------------------------------------------------------------------
+# Daily routine / habits summary cache (per user, per local day)
+# ---------------------------------------------------------------------------
+
+
+def _habit_summary_key(user_id: str, day_iso: str) -> str:
+    return f"habits:summary:{user_id}:{day_iso}"
+
+
+async def get_cached_habit_summary(user_id: str, day_iso: str) -> str | None:
+    """Return the cached compact daily routine summary, or None on a miss.
+
+    Best-effort: a Redis outage returns None so the caller computes the
+    summary from PostgreSQL. An empty string ``""`` is a valid cached hit
+    for a user with no scheduled habits that day.
+
+    Args:
+        user_id: Supabase Auth UUID.
+        day_iso: User-local nutrition date formatted as ``YYYY-MM-DD``.
+
+    Returns:
+        Cached summary string (possibly empty), or None on cache miss/error.
+    """
+    try:
+        raw = await get_redis().get(_habit_summary_key(user_id, day_iso))
+    except (RedisError, OSError) as exc:
+        logger.warning("habit summary cache read failed for %s: %s", user_id, exc)
+        return None
+    if raw is None:
+        return None
+    return str(raw)
+
+
+async def set_cached_habit_summary(user_id: str, day_iso: str, summary: str) -> None:
+    """Cache a user's compact daily routine summary for 24 hours.
+
+    Best-effort: a Redis outage is logged and swallowed.
+
+    Args:
+        user_id: Supabase Auth UUID.
+        day_iso: User-local nutrition date formatted as ``YYYY-MM-DD``.
+        summary: Compact summary string (``<= 250`` chars, or ``""``).
+    """
+    try:
+        await get_redis().set(
+            _habit_summary_key(user_id, day_iso),
+            summary,
+            ex=_HABIT_SUMMARY_TTL_S,
+        )
+    except (RedisError, OSError) as exc:
+        logger.warning("habit summary cache write failed for %s: %s", user_id, exc)
+
+
+async def invalidate_habit_summary(user_id: str, day_iso: str) -> None:
+    """Evict the cached daily routine summary after a habit or log mutation.
+
+    Best-effort: a Redis outage is logged and swallowed.
+
+    Args:
+        user_id: Supabase Auth UUID.
+        day_iso: User-local nutrition date formatted as ``YYYY-MM-DD``.
+    """
+    try:
+        await get_redis().delete(_habit_summary_key(user_id, day_iso))
+    except (RedisError, OSError) as exc:
+        logger.warning("habit summary cache delete failed for %s: %s", user_id, exc)

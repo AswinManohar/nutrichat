@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
@@ -13,9 +13,12 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    SmallInteger,
     String,
     Text,
+    Time,
     UniqueConstraint,
+    desc,
     func,
     text,
 )
@@ -649,4 +652,240 @@ class CoachingResponse(Base):
     __table_args__ = (
         Index("ix_coaching_response_user_id", "user_id"),
         Index("ix_coaching_response_created_at", "created_at"),
+    )
+
+
+class Routine(Base):
+    """Optional named grouping for a user's habits (e.g. Morning, Evening).
+
+    A standalone habit leaves ``routine_id`` null. Deleting a routine sets
+    ``habit.routine_id = NULL`` rather than removing its habits.
+    """
+
+    __tablename__ = "routine"
+
+    id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    user_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("user_goal.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    icon: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sort_order: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        CheckConstraint("length(btrim(name)) > 0", name="ck_routine_name_nonblank"),
+        Index(
+            "ix_routine_user_active",
+            "user_id",
+            postgresql_where=text("archived_at IS NULL"),
+        ),
+    )
+
+
+class Habit(Base):
+    """Recurring habit rule or one-off daily plan item.
+
+    Stores schedule intent only — completion history lives in ``habit_log``
+    and adherence/pulse metrics are derived on read so there is one source
+    of truth. No duration columns by design (binary completion + frequency).
+    """
+
+    __tablename__ = "habit"
+
+    id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    user_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("user_goal.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    routine_id: Mapped[str | None] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("routine.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    entry_kind: Mapped[str] = mapped_column(
+        Text, nullable=False, default="habit", server_default="habit"
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(
+        Text, nullable=False, default="custom", server_default="custom"
+    )
+    schedule_kind: Mapped[str] = mapped_column(Text, nullable=False)
+    interval_days: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    days_of_week: Mapped[list[int] | None] = mapped_column(
+        ARRAY(SmallInteger), nullable=True
+    )
+    day_of_month: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    target_per_period: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    scheduled_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    scheduled_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source: Mapped[str] = mapped_column(
+        Text, nullable=False, default="user", server_default="user"
+    )
+    active_from: Mapped[date] = mapped_column(Date, nullable=False)
+    archived_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sort_order: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "entry_kind IN ('habit', 'daily_plan')",
+            name="ck_habit_entry_kind",
+        ),
+        CheckConstraint(
+            "length(btrim(title)) > 0 AND char_length(title) <= 120",
+            name="ck_habit_title",
+        ),
+        CheckConstraint(
+            "category IN ('hydration', 'movement', 'nutrition', 'mindfulness', "
+            "'sleep', 'hygiene', 'custom')",
+            name="ck_habit_category",
+        ),
+        CheckConstraint(
+            "schedule_kind IN ('daily', 'weekdays', 'every_n_days', "
+            "'custom_days', 'weekly_target', 'monthly', 'once')",
+            name="ck_habit_schedule_kind",
+        ),
+        CheckConstraint(
+            "source IN ('user', 'coach')",
+            name="ck_habit_source",
+        ),
+        CheckConstraint(
+            "(schedule_kind = 'once' AND scheduled_date IS NOT NULL) "
+            "OR (schedule_kind <> 'once' AND scheduled_date IS NULL)",
+            name="ck_habit_schedule_once",
+        ),
+        CheckConstraint(
+            "(schedule_kind = 'every_n_days' AND interval_days IS NOT NULL "
+            "AND interval_days >= 2) "
+            "OR (schedule_kind <> 'every_n_days' AND interval_days IS NULL)",
+            name="ck_habit_schedule_every_n_days",
+        ),
+        CheckConstraint(
+            "(schedule_kind = 'custom_days' AND days_of_week IS NOT NULL "
+            "AND cardinality(days_of_week) >= 1 "
+            "AND array_position(days_of_week, NULL) IS NULL "
+            "AND days_of_week <@ ARRAY[1, 2, 3, 4, 5, 6, 7]::smallint[]) "
+            "OR (schedule_kind <> 'custom_days' AND days_of_week IS NULL)",
+            name="ck_habit_schedule_custom_days",
+        ),
+        CheckConstraint(
+            "(schedule_kind = 'weekly_target' AND target_per_period IS NOT NULL "
+            "AND target_per_period BETWEEN 1 AND 7) "
+            "OR (schedule_kind <> 'weekly_target')",
+            name="ck_habit_schedule_weekly_target",
+        ),
+        CheckConstraint(
+            "(schedule_kind = 'monthly' AND ("
+            "(day_of_month IS NOT NULL AND day_of_month BETWEEN 1 AND 31 "
+            "AND target_per_period IS NULL) OR "
+            "(target_per_period IS NOT NULL AND target_per_period BETWEEN 1 AND 31 "
+            "AND day_of_month IS NULL))) "
+            "OR (schedule_kind <> 'monthly' AND day_of_month IS NULL)",
+            name="ck_habit_schedule_monthly",
+        ),
+        CheckConstraint(
+            "schedule_kind IN ('weekly_target', 'monthly') "
+            "OR target_per_period IS NULL",
+            name="ck_habit_schedule_target",
+        ),
+        Index(
+            "ix_habit_user_active",
+            "user_id",
+            "sort_order",
+            postgresql_where=text("archived_at IS NULL"),
+        ),
+        Index(
+            "ix_habit_routine_id",
+            "routine_id",
+            postgresql_where=text("routine_id IS NOT NULL"),
+        ),
+    )
+
+
+class HabitLog(Base):
+    """Per-day binary completion or skip record for a habit.
+
+    ``uq_habit_log_habit_date`` on ``(habit_id, log_date)`` makes UI check-off
+    taps, offline retries, and coach tool writes strictly idempotent via
+    ``INSERT ... ON CONFLICT DO UPDATE``.
+    """
+
+    __tablename__ = "habit_log"
+
+    id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    user_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("user_goal.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    habit_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("habit.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    log_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="done", server_default="done"
+    )
+    source: Mapped[str] = mapped_column(
+        Text, nullable=False, default="user", server_default="user"
+    )
+    completed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        CheckConstraint("status IN ('done', 'skipped')", name="ck_habit_log_status"),
+        CheckConstraint("source IN ('user', 'coach')", name="ck_habit_log_source"),
+        UniqueConstraint("habit_id", "log_date", name="uq_habit_log_habit_date"),
+        Index("ix_habit_log_user_date", "user_id", desc("log_date")),
+        Index("ix_habit_log_habit_date", "habit_id", desc("log_date")),
     )
