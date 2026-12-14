@@ -152,6 +152,46 @@ private class FakeMealsyApi(
         body: CoachingFeedbackRequest,
     ): Unit = notImplemented()
 
+    override suspend fun habitPlan(date: String?): app.mealsy.data.api.DailyPlanViewDto = notImplemented()
+
+    override suspend fun habitsHeatmap(
+        days: Int,
+        weeks: Int?,
+        includeOnce: Boolean,
+    ): app.mealsy.data.api.HabitHeatmapResponseDto = notImplemented()
+
+    override suspend fun listHabits(includeArchived: Boolean): List<app.mealsy.data.api.HabitViewDto> = notImplemented()
+
+    override suspend fun createHabit(body: app.mealsy.data.api.HabitCreateRequestDto): app.mealsy.data.api.HabitViewDto = notImplemented()
+
+    override suspend fun updateHabit(
+        habitId: String,
+        body: app.mealsy.data.api.HabitUpdateRequestDto,
+    ): app.mealsy.data.api.HabitViewDto = notImplemented()
+
+    override suspend fun archiveHabit(habitId: String): Unit = notImplemented()
+
+    override suspend fun upsertHabitLog(
+        habitId: String,
+        logDate: String,
+        body: app.mealsy.data.api.HabitLogUpsertRequestDto,
+    ): app.mealsy.data.api.HabitLogViewDto = notImplemented()
+
+    override suspend fun deleteHabitLog(
+        habitId: String,
+        logDate: String,
+    ): Unit = notImplemented()
+
+    override suspend fun listRoutines(includeArchived: Boolean): List<app.mealsy.data.api.RoutineViewDto> = notImplemented()
+
+    override suspend fun createRoutine(body: app.mealsy.data.api.RoutineCreateRequestDto): app.mealsy.data.api.RoutineViewDto =
+        notImplemented()
+
+    override suspend fun updateRoutine(
+        routineId: String,
+        body: app.mealsy.data.api.RoutineUpdateRequestDto,
+    ): app.mealsy.data.api.RoutineViewDto = notImplemented()
+
     private fun <T> notImplemented(): T = throw UnsupportedOperationException("not used by this test")
 }
 

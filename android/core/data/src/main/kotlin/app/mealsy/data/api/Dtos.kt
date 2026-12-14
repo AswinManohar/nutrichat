@@ -53,6 +53,11 @@ data class LogTurnResponse(
     // that only covers *extra* keys, not a *missing* one, so the default is
     // what actually protects this field.
     @SerialName("response_id") val responseId: String? = null,
+    // Typed side-effect actions emitted by coach tools (e.g. routine_saved,
+    // habit_logged, memory_saved). Kept as raw JsonObjects here and parsed
+    // through `parseCoachActions` so unknown or future action schemas never
+    // fail response deserialization.
+    val actions: List<JsonObject> = emptyList(),
 )
 
 /**

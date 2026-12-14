@@ -9,8 +9,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.mealsy.android.ui.AppScreenshotTestBase
 import app.mealsy.domain.CardItem
+import app.mealsy.domain.CoachAction
 import app.mealsy.domain.ConfirmationCard
 import app.mealsy.domain.PastelTone
+import app.mealsy.domain.RoutineHabitSummary
 import org.junit.Test
 import org.robolectric.annotation.Config
 
@@ -384,5 +386,136 @@ class ChatScreenGoldenTest : AppScreenshotTestBase() {
     fun chatCollapsedCardDiscarded_dark() =
         captureMealsy("Chat_collapsedCardDiscarded", true) {
             renderRow(cardMsg(defaultCard(), CardState.Discarded))
+        }
+
+    // --- Inline RoutineSummaryCard in Juno-style chat transcript -----------------
+
+    @Composable
+    private fun routineTranscriptSample() {
+        val routineAction =
+            CoachAction.RoutineSaved(
+                routineName = "Morning",
+                habits =
+                    listOf(
+                        RoutineHabitSummary(
+                            habitId = "h-1",
+                            title = "Morning water",
+                            scheduleLabel = "Daily · 07:00",
+                            entryKind = "habit",
+                            category = "hydration",
+                        ),
+                        RoutineHabitSummary(
+                            habitId = "h-2",
+                            title = "Evening walk",
+                            scheduleLabel = "Every other day",
+                            entryKind = "habit",
+                            category = "movement",
+                        ),
+                        RoutineHabitSummary(
+                            habitId = "h-3",
+                            title = "Strength session",
+                            scheduleLabel = "3x a week",
+                            entryKind = "habit",
+                            category = "movement",
+                        ),
+                        RoutineHabitSummary(
+                            habitId = "h-4",
+                            title = "Pantry reset",
+                            scheduleLabel = "Monthly · 1st",
+                            entryKind = "habit",
+                            category = "custom",
+                        ),
+                    ),
+            )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            renderRow(
+                ChatMsg.User(
+                    id = "ru1",
+                    timestampMillis = 0L,
+                    text = "Set up my routine: water daily at 7am, walk every other day, strength 3x a week, and pantry reset on the 1st.",
+                ),
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            renderRow(
+                ChatMsg.Coach(
+                    id = "rc1",
+                    timestampMillis = 0L,
+                    text = "Added all four to your plan. Tap Open Plan anytime to check them off.",
+                ),
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            renderRow(
+                ChatMsg.RoutineCard(
+                    id = "rr1",
+                    timestampMillis = 0L,
+                    action = routineAction,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun chatRoutineCard_light() =
+        captureMealsy("Chat_routineCard", false) {
+            routineTranscriptSample()
+        }
+
+    @Test
+    fun chatRoutineCard_dark() =
+        captureMealsy("Chat_routineCard", true) {
+            routineTranscriptSample()
+        }
+
+    @Composable
+    private fun routineUndoneAndLoggedSample() {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            renderRow(
+                ChatMsg.RoutineCard(
+                    id = "rr_logged",
+                    timestampMillis = 0L,
+                    action =
+                        CoachAction.HabitLogged(
+                            habitId = "h-1",
+                            title = "Morning water",
+                            logDate = "2026-12-14",
+                            status = "done",
+                        ),
+                ),
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            renderRow(
+                ChatMsg.RoutineCard(
+                    id = "rr_undone",
+                    timestampMillis = 0L,
+                    action =
+                        CoachAction.RoutineSaved(
+                            routineName = null,
+                            habits =
+                                listOf(
+                                    RoutineHabitSummary(
+                                        habitId = "h-2",
+                                        title = "Evening walk",
+                                        scheduleLabel = "Every other day",
+                                        entryKind = "habit",
+                                        category = "movement",
+                                    ),
+                                ),
+                        ),
+                    undone = true,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun chatRoutineCardStates_light() =
+        captureMealsy("Chat_routineCardStates", false) {
+            routineUndoneAndLoggedSample()
+        }
+
+    @Test
+    fun chatRoutineCardStates_dark() =
+        captureMealsy("Chat_routineCardStates", true) {
+            routineUndoneAndLoggedSample()
         }
 }

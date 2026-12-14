@@ -206,6 +206,45 @@ private class FakeMealsyApi(
         id: String,
         body: CoachingFeedbackRequest,
     ) = error("not used")
+
+    override suspend fun habitPlan(date: String?) = error("not used")
+
+    override suspend fun habitsHeatmap(
+        days: Int,
+        weeks: Int?,
+        includeOnce: Boolean,
+    ) = error("not used")
+
+    override suspend fun listHabits(includeArchived: Boolean) = error("not used")
+
+    override suspend fun createHabit(body: app.mealsy.data.api.HabitCreateRequestDto) = error("not used")
+
+    override suspend fun updateHabit(
+        habitId: String,
+        body: app.mealsy.data.api.HabitUpdateRequestDto,
+    ) = error("not used")
+
+    override suspend fun archiveHabit(habitId: String) = error("not used")
+
+    override suspend fun upsertHabitLog(
+        habitId: String,
+        logDate: String,
+        body: app.mealsy.data.api.HabitLogUpsertRequestDto,
+    ) = error("not used")
+
+    override suspend fun deleteHabitLog(
+        habitId: String,
+        logDate: String,
+    ) = error("not used")
+
+    override suspend fun listRoutines(includeArchived: Boolean) = error("not used")
+
+    override suspend fun createRoutine(body: app.mealsy.data.api.RoutineCreateRequestDto) = error("not used")
+
+    override suspend fun updateRoutine(
+        routineId: String,
+        body: app.mealsy.data.api.RoutineUpdateRequestDto,
+    ) = error("not used")
 }
 
 private fun echoGoals() =

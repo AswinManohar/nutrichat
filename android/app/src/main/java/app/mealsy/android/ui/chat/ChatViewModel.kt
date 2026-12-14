@@ -2,6 +2,7 @@ package app.mealsy.android.ui.chat
 
 import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
+import app.mealsy.domain.CoachAction
 import app.mealsy.domain.ConfirmationCard
 import app.mealsy.domain.PastelTone
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -64,6 +65,14 @@ sealed interface ChatMsg {
         val card: ConfirmationCard,
         val state: CardState,
     ) : ChatMsg
+
+    data class RoutineCard(
+        override val id: String,
+        override val timestampMillis: Long,
+        val action: CoachAction,
+        val undone: Boolean = false,
+        val undoing: Boolean = false,
+    ) : ChatMsg
 }
 
 /** The lifecycle state of an inline [ChatMsg.Card], ported from `mealStore.ts`'s `stampResolvedCard`. */
@@ -125,6 +134,7 @@ class ChatViewModel
         val savingMeal: StateFlow<Boolean> = session.savingMeal
         val toasts: SharedFlow<String> = session.toasts
         val undoToast: StateFlow<UndoToast?> = session.undoToast
+        val draftPrefill: StateFlow<String?> = session.draftPrefill
 
         /**
          * Re-runs pending-card recovery for this screen open (see
@@ -192,4 +202,10 @@ class ChatViewModel
             messageId: String,
             rating: Int,
         ): Job? = session.submitFeedback(messageId, rating)
+
+        fun undoRoutineCard(msgId: String): Job? = session.undoRoutineCard(msgId)
+
+        fun setDraftPrefill(text: String?) = session.setDraftPrefill(text)
+
+        fun consumeDraftPrefill(): String? = session.consumeDraftPrefill()
     }
