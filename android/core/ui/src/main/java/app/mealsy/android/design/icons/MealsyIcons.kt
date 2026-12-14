@@ -428,6 +428,143 @@ object MealsyIcons {
                     ),
             ).also { _camera = it }
 
+    private var _plan: ImageVector? = null
+
+    /** Bottom nav "Plan" tab: softly rounded calendar with top pins and inner checkmark. */
+    val Plan: ImageVector
+        get() =
+            _plan ?: strokedIcon(
+                name = "Plan",
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M4 7.5 C4 5.84 5.34 4.5 7 4.5 H17 C18.66 4.5 20 5.84 20 7.5 V17.5 " +
+                            "C20 19.16 18.66 20.5 17 20.5 H7 C5.34 20.5 4 19.16 4 17.5 Z",
+                        "M8.5 2.75 V5.75",
+                        "M15.5 2.75 V5.75",
+                        "M4 9.5 H20",
+                        "M9 14.8 L11.1 16.9 C11.35 17.15 11.75 17.15 12 16.9 L15.5 13.1",
+                    ),
+            ).also { _plan = it }
+
+    private var _droplet: ImageVector? = null
+
+    /** Hydration habit glyph: smooth organic water droplet. */
+    val Droplet: ImageVector
+        get() =
+            _droplet ?: strokedIcon(
+                name = "Droplet",
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M12 3.2 C12 3.2 6.2 10.1 6.2 14.4 C6.2 17.6 8.8 20.2 12 20.2 " +
+                            "C15.2 20.2 17.8 17.6 17.8 14.4 C17.8 10.1 12 3.2 12 3.2 Z",
+                    ),
+            ).also { _droplet = it }
+
+    private var _walk: ImageVector? = null
+
+    /** Movement habit glyph: warm minimalist walking figure in mid-stride. */
+    val Walk: ImageVector
+        get() =
+            _walk ?: strokedIcon(
+                name = "Walk",
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        circlePath(cx = 13.2f, cy = 5.2f, r = 1.9f),
+                        "M12.2 9.2 L10.6 14.2 L8.2 20",
+                        "M10.8 14.0 L14.4 16.0 L15.2 20",
+                        "M7.2 12.6 L9.4 10.0 C9.9 9.4 10.7 9.1 11.5 9.2 L13.8 9.6 L16.5 12.2",
+                    ),
+            ).also { _walk = it }
+
+    private var _moon: ImageVector? = null
+
+    /** Sleep and screens-off habit glyph: calm crescent moon. */
+    val Moon: ImageVector
+        get() =
+            _moon ?: strokedIcon(
+                name = "Moon",
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M19.5 13.4 C18.4 17.2 14.9 19.8 10.9 19.5 C6.7 19.2 3.7 15.4 4.1 11.2 " +
+                            "C4.5 7.4 7.4 4.5 11.1 4.1 C9.7 6.7 10.1 10.0 12.2 12.1 " +
+                            "C14.1 14.0 16.9 14.4 19.5 13.4 Z",
+                    ),
+            ).also { _moon = it }
+
+    private var _wind: ImageVector? = null
+
+    /** Mindfulness and breathwork habit glyph: three softly curling breeze lines. */
+    val Wind: ImageVector
+        get() =
+            _wind ?: strokedIcon(
+                name = "Wind",
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M4 8.5 H14.5 C16.2 8.5 17.5 7.2 17.5 5.75 " +
+                            "C17.5 4.4 16.4 3.5 15.1 3.5 C13.9 3.5 13 4.3 12.8 5.4",
+                        "M4 12.5 H17.5 C19.2 12.5 20.5 13.8 20.5 15.25 " +
+                            "C20.5 16.6 19.4 17.5 18.1 17.5 C16.9 17.5 16 16.7 15.8 15.6",
+                        "M4 16.5 H10.5 C11.9 16.5 13 17.6 13 18.8 " +
+                            "C13 19.8 12.2 20.5 11.2 20.5 C10.3 20.5 9.6 19.9 9.5 19.1",
+                    ),
+            ).also { _wind = it }
+
+    private var _clock: ImageVector? = null
+
+    /** Time-schedule glyph: round clock face with hour and minute hands. */
+    val Clock: ImageVector
+        get() =
+            _clock ?: strokedIcon(
+                name = "Clock",
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        circlePath(cx = 12f, cy = 12f, r = 8.5f),
+                        "M12 7.5 V12 L15 14",
+                    ),
+            ).also { _clock = it }
+
+    private var _sliders: ImageVector? = null
+
+    /** Edit-habit and frequency glyph: two horizontal slider tracks with round thumbs. */
+    val Sliders: ImageVector
+        get() =
+            _sliders ?: strokedIcon(
+                name = "Sliders",
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M4 8.5 H6.8",
+                        "M11.2 8.5 H20",
+                        circlePath(cx = 9f, cy = 8.5f, r = 2.2f),
+                        "M4 15.5 H12.8",
+                        "M17.2 15.5 H20",
+                        circlePath(cx = 15f, cy = 15.5f, r = 2.2f),
+                    ),
+            ).also { _sliders = it }
+
+    private var _skipForward: ImageVector? = null
+
+    /** Skip-day glyph: softly rounded forward triangle paired with an end bar. */
+    val SkipForward: ImageVector
+        get() =
+            _skipForward ?: strokedIcon(
+                name = "SkipForward",
+                strokeWidth = 2f,
+                pathData =
+                    arrayOf(
+                        "M5.5 6.8 C5.5 5.95 6.45 5.45 7.15 5.95 L13.85 10.95 " +
+                            "C14.45 11.4 14.45 12.3 13.85 12.75 L7.15 17.75 " +
+                            "C6.45 18.25 5.5 17.75 5.5 16.9 Z",
+                        "M17.5 6.2 V17.5",
+                    ),
+            ).also { _skipForward = it }
+
     private var _squiggle: ImageVector? = null
 
     /**
@@ -461,6 +598,14 @@ object MealsyIcons {
                 "Send" to Send,
                 "Gear" to Gear,
                 "Camera" to Camera,
+                "Plan" to Plan,
+                "Droplet" to Droplet,
+                "Walk" to Walk,
+                "Moon" to Moon,
+                "Wind" to Wind,
+                "Clock" to Clock,
+                "Sliders" to Sliders,
+                "SkipForward" to SkipForward,
             )
 }
 

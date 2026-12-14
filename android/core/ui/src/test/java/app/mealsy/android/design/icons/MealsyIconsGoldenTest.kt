@@ -35,6 +35,14 @@ class MealsyIconsGoldenTest : ScreenshotTestBase() {
             "Send" to MealsyIcons.Send,
             "Gear" to MealsyIcons.Gear,
             "Camera" to MealsyIcons.Camera,
+            "Plan" to MealsyIcons.Plan,
+            "Droplet" to MealsyIcons.Droplet,
+            "Walk" to MealsyIcons.Walk,
+            "Moon" to MealsyIcons.Moon,
+            "Wind" to MealsyIcons.Wind,
+            "Clock" to MealsyIcons.Clock,
+            "Sliders" to MealsyIcons.Sliders,
+            "SkipForward" to MealsyIcons.SkipForward,
             "Squiggle" to MealsyIcons.Squiggle,
         )
 
