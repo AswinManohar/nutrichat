@@ -66,7 +66,10 @@ _INTENT_QUESTION = choice(
             ),
             "excludes": (
                 "Any question or request for advice, even when it mentions "
-                "food. A food name that contains a nutrient word is still a "
+                "food. Also excludes requests to create, edit, schedule, "
+                "check off, or pause a habit, routine, or daily plan (even "
+                "when mentioning food or drink like water or meal prep). "
+                "A food name that contains a nutrient word is still a "
                 "report, not a question about that nutrient."
             ),
             "examples": [
@@ -81,7 +84,9 @@ _INTENT_QUESTION = choice(
             "covers": (
                 "Asking a question or requesting help about nutrition: totals, "
                 "history, trends, goals, progress, whether a food is healthy, "
-                "what to eat, meal plans, or advice."
+                "what to eat, meal plans, or advice; or creating, editing, "
+                "scheduling, checking off, or pausing habits, routines, or "
+                "daily plans."
             ),
             "excludes": "Statements that only report what was eaten.",
             "examples": [
@@ -90,6 +95,8 @@ _INTENT_QUESTION = choice(
                 "is oatmeal good for cholesterol?",
                 "plan my remaining meals to hit my goals",
                 "suggest a high-fiber snack",
+                "set up a daily stretching habit at 8am",
+                "check off my evening walk for today",
             ],
         },
         "other": (

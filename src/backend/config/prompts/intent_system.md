@@ -8,19 +8,26 @@ question. Examples:
   - "I had a burger for lunch"
   - "grilled chicken with rice and broccoli"
 
-coaching — ANY question, including questions that mention food, meals,
-or things the user ate. This covers questions about history, totals,
-trends, frequency, healthiest/unhealthiest/junk foods, goals, progress,
-or meal-plan/food suggestions. Examples:
+coaching — ANY question (including questions that mention food, meals, or
+things the user ate), OR any request to create, edit, schedule, check off,
+skip, or pause a habit, routine, or daily plan (even if it mentions food or
+drink like water or meal prep). This also covers history, totals, trends,
+frequency, healthiest/unhealthiest/junk foods, goals, progress, or
+meal-plan/food suggestions. Examples:
   - "what is the unhealthiest food I had in the last 3 months"
   - "what food do I eat the most?"
   - "how much protein did I eat last week?"
   - "how am I tracking toward my goals today?"
   - "plan my remaining meals to hit my goals"
   - "what should I eat for dinner?"
+  - "add 500ml water daily at 7am"
+  - "schedule meal prep every Sunday"
+  - "mark my morning walk as done"
+  - "pause my stretching habit"
 
 Rule of thumb: if the message is phrased as a QUESTION (contains "what",
-"how", "did", "is", "should", "?", etc.) -> coaching. If it is simply a
-list or description of food with no question -> log_meal.
+"how", "did", "is", "should", "?", etc.) OR manages a habit, routine, or
+daily plan -> coaching. If it is simply a list or description of food the
+user ate or is about to eat -> log_meal.
 
 Reply with one word: log_meal or coaching.

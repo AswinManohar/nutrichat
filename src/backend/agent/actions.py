@@ -47,8 +47,51 @@ class DietSettingAction(BaseCoachAction):
     on: bool
 
 
+class RoutineHabitItem(BaseModel):
+    """Compact summary of one habit saved in a :class:`RoutineSavedAction`."""
+
+    habit_id: str
+    title: str
+    schedule_label: str
+    entry_kind: str
+    category: str
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class RoutineSavedAction(BaseCoachAction):
+    """One or more habits or daily-plan items were created or updated."""
+
+    kind: Literal["routine_saved"] = "routine_saved"
+    routine_name: str | None = None
+    habits: list[RoutineHabitItem]
+
+
+class HabitLoggedAction(BaseCoachAction):
+    """A habit completion or skip was recorded for a specific date."""
+
+    kind: Literal["habit_logged"] = "habit_logged"
+    habit_id: str
+    title: str
+    log_date: str
+    status: str
+
+
+class HabitArchivedAction(BaseCoachAction):
+    """A habit was paused/archived while preserving its log history."""
+
+    kind: Literal["habit_archived"] = "habit_archived"
+    habit_id: str
+    title: str
+
+
 CoachAction = Annotated[
-    MemorySavedAction | MemoryRemovedAction | DietSettingAction,
+    MemorySavedAction
+    | MemoryRemovedAction
+    | DietSettingAction
+    | RoutineSavedAction
+    | HabitLoggedAction
+    | HabitArchivedAction,
     Field(discriminator="kind"),
 ]
 
@@ -69,7 +112,11 @@ __all__ = [
     "BaseCoachAction",
     "CoachAction",
     "DietSettingAction",
+    "HabitArchivedAction",
+    "HabitLoggedAction",
     "MemoryRemovedAction",
     "MemorySavedAction",
+    "RoutineHabitItem",
+    "RoutineSavedAction",
     "serialize_actions",
 ]
