@@ -3,6 +3,7 @@ package app.mealsy.data.api
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
@@ -149,4 +150,70 @@ interface MealsyApi {
         @Path("id") id: String,
         @Body body: CoachingFeedbackRequest,
     )
+
+    // -----------------------------------------------------------------------
+    // Habits & routines (PR-2)
+    // -----------------------------------------------------------------------
+
+    @GET("habits/plan")
+    suspend fun habitPlan(
+        @Query("date") date: String? = null,
+    ): DailyPlanViewDto
+
+    @GET("habits/heatmap")
+    suspend fun habitsHeatmap(
+        @Query("days") days: Int = 42,
+        @Query("weeks") weeks: Int? = null,
+        @Query("include_once") includeOnce: Boolean = false,
+    ): HabitHeatmapResponseDto
+
+    @GET("habits")
+    suspend fun listHabits(
+        @Query("include_archived") includeArchived: Boolean = false,
+    ): List<HabitViewDto>
+
+    @POST("habits")
+    suspend fun createHabit(
+        @Body body: HabitCreateRequestDto,
+    ): HabitViewDto
+
+    @PATCH("habits/{habit_id}")
+    suspend fun updateHabit(
+        @Path("habit_id") habitId: String,
+        @Body body: HabitUpdateRequestDto,
+    ): HabitViewDto
+
+    @DELETE("habits/{habit_id}")
+    suspend fun archiveHabit(
+        @Path("habit_id") habitId: String,
+    )
+
+    @PUT("habits/{habit_id}/logs/{log_date}")
+    suspend fun upsertHabitLog(
+        @Path("habit_id") habitId: String,
+        @Path("log_date") logDate: String,
+        @Body body: HabitLogUpsertRequestDto = HabitLogUpsertRequestDto(),
+    ): HabitLogViewDto
+
+    @DELETE("habits/{habit_id}/logs/{log_date}")
+    suspend fun deleteHabitLog(
+        @Path("habit_id") habitId: String,
+        @Path("log_date") logDate: String,
+    )
+
+    @GET("routines")
+    suspend fun listRoutines(
+        @Query("include_archived") includeArchived: Boolean = false,
+    ): List<RoutineViewDto>
+
+    @POST("routines")
+    suspend fun createRoutine(
+        @Body body: RoutineCreateRequestDto,
+    ): RoutineViewDto
+
+    @PATCH("routines/{routine_id}")
+    suspend fun updateRoutine(
+        @Path("routine_id") routineId: String,
+        @Body body: RoutineUpdateRequestDto,
+    ): RoutineViewDto
 }

@@ -51,6 +51,7 @@ import app.mealsy.android.design.components.MetricCard
 import app.mealsy.android.design.components.PastelIconCircle
 import app.mealsy.android.design.components.StatusPill
 import app.mealsy.android.design.components.StatusPillAwareness
+import app.mealsy.android.design.components.TagTone
 import app.mealsy.android.design.icons.MealsyIcons
 import app.mealsy.android.design.mascot.Olli
 import app.mealsy.android.design.mascot.OlliSize
@@ -74,12 +75,14 @@ import app.mealsy.domain.ProteinFood
  * @param onOpenSettings Navigates to the Settings screen (the header's gear button).
  * @param onOpenMealType Navigates to a meal-type's detail, given its wire key
  *   ("breakfast"|"lunch"|"dinner"|"snack").
+ * @param onOpenMyMeals Navigates to the My Meals screen (the "My meals" row).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenMealType: (String) -> Unit,
+    onOpenMyMeals: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -103,6 +106,7 @@ fun HomeScreen(
             state = state,
             onOpenSettings = onOpenSettings,
             onOpenMealType = onOpenMealType,
+            onOpenMyMeals = onOpenMyMeals,
             onRetry = viewModel::retry,
             modifier = Modifier.fillMaxSize(),
         )
@@ -121,11 +125,12 @@ internal fun HomeContent(
     onOpenMealType: (String) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenMyMeals: () -> Unit = {},
 ) {
     when {
         state.loading -> HomeSkeleton(modifier = modifier)
         state.error -> ErrorState(message = stringResource(R.string.home_error), onRetry = onRetry, modifier = modifier)
-        else -> HomeLoaded(state, onOpenSettings, onOpenMealType, modifier)
+        else -> HomeLoaded(state, onOpenSettings, onOpenMealType, onOpenMyMeals, modifier)
     }
 }
 
@@ -226,6 +231,7 @@ private fun HomeLoaded(
     state: HomeUiState,
     onOpenSettings: () -> Unit,
     onOpenMealType: (String) -> Unit,
+    onOpenMyMeals: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -319,6 +325,22 @@ private fun HomeLoaded(
                 )
                 if (index != state.meals.lastIndex) InsetDivider()
             }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        ListContainer {
+            ListRow(
+                label = stringResource(R.string.home_my_meals),
+                onClick = onOpenMyMeals,
+                leading = {
+                    PastelIconCircle(
+                        icon = MealsyIcons.BowlBars,
+                        tone = TagTone.Leaf,
+                        contentDescription = null,
+                    )
+                },
+            )
         }
 
         Spacer(modifier = Modifier.height(20.dp))

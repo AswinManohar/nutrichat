@@ -49,6 +49,7 @@ import app.mealsy.android.ui.meals.MealTypeListScreen
 import app.mealsy.android.ui.mymeals.MyMealsScreen
 import app.mealsy.android.ui.onboarding.OnboardingAccountGate
 import app.mealsy.android.ui.onboarding.OnboardingScreen
+import app.mealsy.android.ui.plan.PlanScreen
 import app.mealsy.android.ui.settings.SettingsScreen
 import app.mealsy.android.ui.trends.TrendsScreen
 import app.mealsy.data.api.MealsyApi
@@ -77,6 +78,7 @@ private const val TAB_TRANSITION_MS = 120
 
 private const val ROUTE_LOGIN = "login"
 private const val ROUTE_HOME = "home"
+private const val ROUTE_PLAN = "plan"
 private const val ROUTE_CHAT = "chat"
 private const val ARG_QUICK_LOG = "quickLog"
 private const val ROUTE_CHAT_PATTERN = "$ROUTE_CHAT?$ARG_QUICK_LOG={$ARG_QUICK_LOG}"
@@ -112,19 +114,19 @@ private fun myMealRoute(id: String): String = "$ROUTE_MY_MEAL/$id"
 private fun quickLogChatRoute(): String = "$ROUTE_CHAT?$ARG_QUICK_LOG=true"
 
 /**
- * The four bottom-nav tab destinations, in display order, per the "Bottom
- * nav + FAB" spec: Home, Meals (My Meals), Trends, Chat. Settings is
- * deliberately not a tab — it's reached from Home's gear button instead.
+ * The four bottom-nav tab destinations, in display order, per the balanced
+ * 2 + FAB + 2 layout: Home, Plan | OliveFab | Trends, Chat. My Meals is
+ * reached from Home's "My meals" row, and Settings from Home's gear button.
  */
 private fun bottomNavItems(
     homeLabel: String,
-    mealsLabel: String,
+    planLabel: String,
     trendsLabel: String,
     chatLabel: String,
 ): List<MealsyNavItem> =
     listOf(
         MealsyNavItem(MealsyIcons.Home, homeLabel, ROUTE_HOME),
-        MealsyNavItem(MealsyIcons.BowlBars, mealsLabel, ROUTE_MY_MEALS),
+        MealsyNavItem(MealsyIcons.Plan, planLabel, ROUTE_PLAN),
         MealsyNavItem(MealsyIcons.LineChart, trendsLabel, ROUTE_TRENDS),
         MealsyNavItem(MealsyIcons.Chat, chatLabel, ROUTE_CHAT),
     )
@@ -141,7 +143,7 @@ private fun bottomNavItems(
 internal fun NavDestination?.tabRoute(): String? =
     when (this?.route) {
         ROUTE_HOME -> ROUTE_HOME
-        ROUTE_MY_MEALS -> ROUTE_MY_MEALS
+        ROUTE_PLAN -> ROUTE_PLAN
         ROUTE_TRENDS -> ROUTE_TRENDS
         ROUTE_CHAT_PATTERN -> ROUTE_CHAT
         else -> null
@@ -351,7 +353,7 @@ internal fun startRouteFor(
  * what [AppNav] composes rather than a hand-copied stand-in.
  *
  * @param selectedRoute The active tab route (one of [ROUTE_HOME],
- *   [ROUTE_MY_MEALS], [ROUTE_TRENDS], [ROUTE_CHAT]).
+ *   [ROUTE_PLAN], [ROUTE_TRENDS], [ROUTE_CHAT]).
  * @param onSelect Invoked with a tab route when a nav icon is tapped.
  * @param onFabClick Invoked when the centered FAB is tapped (quick log).
  */
@@ -365,7 +367,7 @@ internal fun MealsyBottomBar(
     val items =
         bottomNavItems(
             homeLabel = stringResource(R.string.nav_home),
-            mealsLabel = stringResource(R.string.nav_my_meals),
+            planLabel = stringResource(R.string.nav_plan),
             trendsLabel = stringResource(R.string.nav_trends),
             chatLabel = stringResource(R.string.nav_chat),
         )
@@ -406,7 +408,10 @@ internal fun MealsyBottomBar(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AppNav(navController: NavHostController = rememberNavController()) {
+fun AppNav(
+    navController: NavHostController = rememberNavController(),
+    onPlanWithOlli: ((prefill: String?) -> Unit)? = null,
+) {
     val viewModel: AppNavViewModel = hiltViewModel()
     val gateState by viewModel.gateState.collectAsStateWithLifecycle()
 
@@ -505,6 +510,31 @@ fun AppNav(navController: NavHostController = rememberNavController()) {
                             HomeScreen(
                                 onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                                 onOpenMealType = { mealType -> navController.navigate(mealTypeRoute(mealType)) },
+                                onOpenMyMeals = { navController.navigate(ROUTE_MY_MEALS) },
+                            )
+                        }
+                        composable(
+                            ROUTE_PLAN,
+                            enterTransition = { fadeIn(tween(tabMs)) },
+                            exitTransition = { fadeOut(tween(tabMs)) },
+                            popEnterTransition = { fadeIn(tween(tabMs)) },
+                            popExitTransition = { fadeOut(tween(tabMs)) },
+                        ) {
+                            PlanScreen(
+                                onPlanWithOlli = { prefill ->
+                                    if (onPlanWithOlli != null) {
+                                        onPlanWithOlli(prefill)
+                                    } else {
+                                        navController.navigate(ROUTE_CHAT) {
+                                            popUpTo(ROUTE_HOME) {
+                                                saveState = true
+                                                inclusive = false
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    }
+                                },
                             )
                         }
                         composable(
@@ -542,20 +572,12 @@ fun AppNav(navController: NavHostController = rememberNavController()) {
                             popEnterTransition = { fadeIn(tween(tabMs)) },
                             popExitTransition = { fadeOut(tween(tabMs)) },
                         ) { TrendsScreen() }
-                        composable(
-                            ROUTE_MY_MEALS,
-                            enterTransition = { fadeIn(tween(tabMs)) },
-                            exitTransition = { fadeOut(tween(tabMs)) },
-                            popEnterTransition = { fadeIn(tween(tabMs)) },
-                            popExitTransition = { fadeOut(tween(tabMs)) },
-                        ) {
-                            // Home's TodayRefreshSignal-driven ON_RESUME refresh is what
-                            // picks up a quick-log now, not this pop specifically — but
-                            // popping back (rather than a plain nav) still avoids leaving
-                            // a redundant My Meals entry on the back stack.
+                        composable(ROUTE_MY_MEALS) {
+                            // Reached from Home's "My meals" row as a push screen with a back button.
                             MyMealsScreen(
                                 onLoggedNavigateToChat = { navController.popBackStack() },
                                 onOpenMeal = { id -> navController.navigate(myMealRoute(id)) },
+                                onBack = { navController.popBackStack() },
                             )
                         }
                         composable(ROUTE_SETTINGS) {

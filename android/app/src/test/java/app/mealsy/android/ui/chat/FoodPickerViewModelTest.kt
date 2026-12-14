@@ -125,6 +125,45 @@ private class UnsupportedMealsyApi : app.mealsy.data.api.MealsyApi {
         id: String,
         body: app.mealsy.data.api.CoachingFeedbackRequest,
     ) = error("unused")
+
+    override suspend fun habitPlan(date: String?) = error("unused")
+
+    override suspend fun habitsHeatmap(
+        days: Int,
+        weeks: Int?,
+        includeOnce: Boolean,
+    ) = error("unused")
+
+    override suspend fun listHabits(includeArchived: Boolean) = error("unused")
+
+    override suspend fun createHabit(body: app.mealsy.data.api.HabitCreateRequestDto) = error("unused")
+
+    override suspend fun updateHabit(
+        habitId: String,
+        body: app.mealsy.data.api.HabitUpdateRequestDto,
+    ) = error("unused")
+
+    override suspend fun archiveHabit(habitId: String) = error("unused")
+
+    override suspend fun upsertHabitLog(
+        habitId: String,
+        logDate: String,
+        body: app.mealsy.data.api.HabitLogUpsertRequestDto,
+    ) = error("unused")
+
+    override suspend fun deleteHabitLog(
+        habitId: String,
+        logDate: String,
+    ) = error("unused")
+
+    override suspend fun listRoutines(includeArchived: Boolean) = error("unused")
+
+    override suspend fun createRoutine(body: app.mealsy.data.api.RoutineCreateRequestDto) = error("unused")
+
+    override suspend fun updateRoutine(
+        routineId: String,
+        body: app.mealsy.data.api.RoutineUpdateRequestDto,
+    ) = error("unused")
 }
 
 private fun sampleItem(fdcId: Long) =
