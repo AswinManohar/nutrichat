@@ -12,7 +12,7 @@ import pytest
 import pytest_asyncio
 from pydantic import ValidationError
 from redis.exceptions import RedisError
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from backend.db import redis_client
@@ -848,3 +848,43 @@ class TestHabitsDatabaseAndRedis:
             )
             await redis_client.set_cached_habit_summary(db_user, "2026-12-14", "ok")
             await redis_client.invalidate_habit_summary(db_user, "2026-12-14")
+
+    @pytest.mark.asyncio
+    async def test_create_habits_batch_uses_constant_query_count(
+        self, db_user: str
+    ) -> None:
+        """Multi-row INSERT ... RETURNING avoids per-row INSERT and refresh SELECTs."""
+        routine = await create_routine(db_user, RoutineCreate(name="Batch Group"))
+        engine = get_session().kw["bind"]
+        queries: list[str] = []
+
+        def _record_sql(
+            _conn: object,
+            _cursor: object,
+            statement: str,
+            _params: object,
+            _context: object,
+            _executemany: object,
+        ) -> None:
+            queries.append(statement)
+
+        event.listen(engine.sync_engine, "before_cursor_execute", _record_sql)
+        try:
+            created = await create_habits_batch(
+                db_user,
+                [
+                    HabitCreate(
+                        title=f"Habit {i}",
+                        routine_id=routine.id,
+                        schedule_kind="daily",
+                    )
+                    for i in range(7)
+                ],
+            )
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", _record_sql)
+
+        assert len(created) == 7
+        assert all(h.routine_name == "Batch Group" for h in created)
+        # 1 tz SELECT + 1 routine ownership SELECT + 1 multi-row INSERT RETURNING
+        assert len(queries) <= 3, f"Expected <= 3 SQL queries, got {len(queries)}"

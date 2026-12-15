@@ -12,7 +12,6 @@ and appends a typed :data:`backend.agent.actions.CoachAction` to
 
 from __future__ import annotations
 
-import asyncio
 import re
 from collections.abc import Sequence
 from datetime import date, time
@@ -21,7 +20,6 @@ from typing import Any, Protocol
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
-from sqlalchemy import select
 
 from backend.agent.actions import (
     CoachAction,
@@ -30,31 +28,30 @@ from backend.agent.actions import (
     RoutineHabitItem,
     RoutineSavedAction,
 )
-from backend.db.models import Habit, Routine
-from backend.db.session import get_session
-from backend.habits.service import (
+from backend.habits.models import (
     EntryKind,
     HabitCategory,
     HabitCreate,
     HabitUpdate,
     HabitView,
     LogStatus,
-    RoutineCreate,
+    RoutinePlanEntry,
     ScheduleKind,
-    create_habits_batch,
-    create_routine,
-    format_schedule_label,
-    get_daily_plan,
+    normalize_habit_title,
+)
+from backend.habits.service import (
+    archive_habit as archive_habit_service,
+)
+from backend.habits.service import (
+    get_daily_plan_with_active,
     get_today_routine_summary,
-    list_routines,
-    update_habit,
+    list_active_habits,
+    save_routine_plan_batch,
     upsert_habit_log,
 )
-from backend.habits.service import archive_habit as archive_habit_service
 
 MAX_BATCH_HABITS = 15
 
-_WS_RE = re.compile(r"\s+")
 _HH_MM_RE = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
 
 
@@ -86,19 +83,6 @@ class HabitDraft(BaseModel):
     notes: str | None = None
 
     model_config = ConfigDict(extra="forbid")
-
-
-def normalize_habit_title(title: str) -> str:
-    """Normalize a habit or routine title for case-insensitive matching.
-
-    Args:
-        title: Raw habit or routine title.
-
-    Returns:
-        Lowercased, whitespace-collapsed string with outer punctuation stripped.
-    """
-    cleaned = title.strip().strip(".!?,;:")
-    return _WS_RE.sub(" ", cleaned).lower()
 
 
 def _parse_iso_date(raw: str | None, field_name: str) -> date | None:
@@ -143,47 +127,6 @@ def _record_action(deps: object, action: CoachAction | None) -> None:
         actions.append(action)
 
 
-async def _list_active_habits(user_id: str) -> list[HabitView]:
-    """Load all non-archived habits for ``user_id`` in display order."""
-    session_factory = get_session()
-    async with session_factory() as session:
-        rows = (
-            await session.execute(
-                select(Habit, Routine.name)
-                .outerjoin(Routine, Habit.routine_id == Routine.id)
-                .where(Habit.user_id == user_id, Habit.archived_at.is_(None))
-                .order_by(Habit.sort_order.asc(), Habit.created_at.asc())
-            )
-        ).all()
-
-    return [
-        HabitView(
-            id=row.id,
-            routine_id=row.routine_id,
-            routine_name=routine_name,
-            entry_kind=row.entry_kind,  # type: ignore[arg-type]
-            title=row.title,
-            category=row.category,  # type: ignore[arg-type]
-            schedule_kind=row.schedule_kind,  # type: ignore[arg-type]
-            schedule_label=format_schedule_label(row),
-            interval_days=row.interval_days,
-            days_of_week=(
-                list(row.days_of_week) if row.days_of_week is not None else None
-            ),
-            day_of_month=row.day_of_month,
-            target_per_period=row.target_per_period,
-            scheduled_date=row.scheduled_date,
-            scheduled_time=row.scheduled_time,
-            notes=row.notes,
-            source=row.source,  # type: ignore[arg-type]
-            active_from=row.active_from,
-            archived_at=row.archived_at,
-            sort_order=row.sort_order,
-        )
-        for row, routine_name in rows
-    ]
-
-
 def _match_active_habit(
     habits: Sequence[HabitView], query: str
 ) -> tuple[HabitView | None, list[HabitView]]:
@@ -214,13 +157,35 @@ def _match_active_habit(
     return None, substring
 
 
-def _draft_to_create(
-    draft: HabitDraft,
-    *,
-    routine_id: str | None,
-    sort_order: int,
-) -> HabitCreate:
-    """Validate and convert one :class:`HabitDraft` to :class:`HabitCreate`."""
+async def _resolve_unique_active_habit(
+    user_id: str, query: str, verb: str
+) -> tuple[HabitView | None, str | None]:
+    """Resolve a single active habit by title or return a refusal message."""
+    active_habits = await list_active_habits(user_id)
+    if not active_habits:
+        return None, f"Nothing {verb}: there are no active habits yet."
+
+    matched, candidates = _match_active_habit(active_habits, query)
+    if matched is not None:
+        return matched, None
+
+    if len(candidates) > 1:
+        options = "; ".join(h.title for h in candidates)
+        return (
+            None,
+            f"Nothing {verb}: several habits match ({options}). "
+            "Ask which one without guessing.",
+        )
+    available = "; ".join(h.title for h in active_habits)
+    return (
+        None,
+        f'Nothing {verb}: no active habit matches "{query}". '
+        f"Active habits: {available}.",
+    )
+
+
+def _draft_to_plan_entry(draft: HabitDraft, sort_order: int) -> RoutinePlanEntry:
+    """Validate one :class:`HabitDraft` into a create/update plan entry."""
     resolved_entry_kind: EntryKind = (
         draft.entry_kind
         if draft.entry_kind is not None
@@ -231,24 +196,52 @@ def _draft_to_create(
         if draft.schedule_kind == "daily" and draft.interval_days == 1
         else draft.interval_days
     )
-    scheduled_date = _parse_iso_date(draft.scheduled_date, "scheduled_date")
-    scheduled_time = _parse_iso_time(draft.scheduled_time)
-
-    return HabitCreate(
+    create = HabitCreate(
         title=draft.title,
         schedule_kind=draft.schedule_kind,
         entry_kind=resolved_entry_kind,
         category=draft.category,
-        routine_id=routine_id,
         interval_days=interval_days,
         days_of_week=draft.days_of_week,
         day_of_month=draft.day_of_month,
         target_per_period=draft.target_per_period,
-        scheduled_date=scheduled_date,
-        scheduled_time=scheduled_time,
+        scheduled_date=_parse_iso_date(draft.scheduled_date, "scheduled_date"),
+        scheduled_time=_parse_iso_time(draft.scheduled_time),
         notes=draft.notes,
         source="coach",
         sort_order=sort_order,
+    )
+
+    fields_set = draft.model_fields_set
+    update_kwargs: dict[str, Any] = {
+        "title": create.title,
+        "schedule_kind": create.schedule_kind,
+        "interval_days": create.interval_days,
+        "days_of_week": create.days_of_week,
+        "day_of_month": create.day_of_month,
+        "target_per_period": create.target_per_period,
+        "scheduled_date": create.scheduled_date,
+    }
+    if "entry_kind" in fields_set and draft.entry_kind is not None:
+        update_kwargs["entry_kind"] = create.entry_kind
+    elif create.schedule_kind == "once":
+        update_kwargs["entry_kind"] = "daily_plan"
+    if "category" in fields_set:
+        update_kwargs["category"] = create.category
+    if "scheduled_time" in fields_set:
+        update_kwargs["scheduled_time"] = create.scheduled_time
+    if "notes" in fields_set:
+        update_kwargs["notes"] = create.notes
+
+    return RoutinePlanEntry(create=create, update=HabitUpdate(**update_kwargs))
+
+
+def _format_habit_bullet(habit: HabitView) -> str:
+    """Format a single habit bullet prefix shared by scheduled and unscheduled rows."""
+    group = f", routine={habit.routine_name}" if habit.routine_name else ""
+    return (
+        f"- {habit.title} [{habit.entry_kind}, {habit.schedule_label}, "
+        f"{habit.category}{group}]"
     )
 
 
@@ -268,9 +261,8 @@ async def fetch_routines_for_user(user_id: str, target_date: str | None = None) 
     except ValueError as exc:
         return f"Could not read routines: {exc}"
 
-    plan, all_active = await asyncio.gather(
-        get_daily_plan(user_id, target_date=parsed_date),
-        _list_active_habits(user_id),
+    plan, all_active = await get_daily_plan_with_active(
+        user_id, target_date=parsed_date
     )
     if not all_active:
         return "No active habits or daily plans yet."
@@ -282,30 +274,21 @@ async def fetch_routines_for_user(user_id: str, target_date: str | None = None) 
     scheduled_ids: set[str] = set()
     if plan.items:
         for item in plan.items:
-            h = item.habit
-            scheduled_ids.add(h.id)
+            scheduled_ids.add(item.habit.id)
             state = item.status or "pending"
             progress = (
                 f" ({item.period_done}/{item.period_target})"
                 if item.period_done is not None and item.period_target is not None
                 else ""
             )
-            group = f", routine={h.routine_name}" if h.routine_name else ""
-            lines.append(
-                f"- {h.title} [{h.entry_kind}, {h.schedule_label}, "
-                f"{h.category}{group}] — {state}{progress}"
-            )
+            lines.append(f"{_format_habit_bullet(item.habit)} — {state}{progress}")
     else:
         lines.append("- Nothing scheduled on this date.")
 
     unscheduled = [h for h in all_active if h.id not in scheduled_ids]
     if unscheduled:
         lines.append(f"Other active habits (not scheduled on {plan.date.isoformat()}):")
-        for h in unscheduled:
-            group = f", routine={h.routine_name}" if h.routine_name else ""
-            lines.append(
-                f"- {h.title} [{h.entry_kind}, {h.schedule_label}, {h.category}{group}]"
-            )
+        lines.extend(_format_habit_bullet(h) for h in unscheduled)
 
     return "\n".join(lines)
 
@@ -318,8 +301,8 @@ async def save_routine_plan_for_user(
     """Batch create or update 1..15 habits/daily plans for ``user_id``.
 
     Existing active habits with the same normalized title are updated in place
-    instead of duplicated. All newly created habits are written in one batch
-    transaction with ``source="coach"``.
+    instead of duplicated. All writes execute inside a single transaction with
+    ``source="coach"``.
 
     Args:
         user_id: Supabase Auth UUID.
@@ -351,118 +334,20 @@ async def save_routine_plan_for_user(
             seen_pos[key] = len(deduped_drafts)
             deduped_drafts.append(draft)
 
-    # Validate every draft up front before creating any routine or writing DB rows.
-    validated_creates: list[HabitCreate] = []
+    # Validate every draft up front before opening a DB transaction.
+    entries: list[RoutinePlanEntry] = []
     for idx, draft in enumerate(deduped_drafts):
         try:
-            validated_creates.append(
-                _draft_to_create(draft, routine_id=None, sort_order=idx)
-            )
+            entries.append(_draft_to_plan_entry(draft, sort_order=idx))
         except (ValueError, ValidationError) as exc:
             return f'Nothing saved: invalid schedule for "{draft.title}": {exc}', None
 
-    cleaned_routine_name = (
-        routine_name.strip() if routine_name and routine_name.strip() else None
-    )
-
-    active_habits, existing_routines = await asyncio.gather(
-        _list_active_habits(user_id),
-        list_routines(user_id) if cleaned_routine_name else _empty_routines(),
-    )
-
-    resolved_routine_id: str | None = None
-    resolved_routine_name: str | None = cleaned_routine_name
-    if cleaned_routine_name is not None:
-        norm_routine = normalize_habit_title(cleaned_routine_name)
-        matched_routine = next(
-            (
-                r
-                for r in existing_routines
-                if normalize_habit_title(r.name) == norm_routine
-            ),
-            None,
-        )
-        if matched_routine is not None:
-            resolved_routine_id = matched_routine.id
-            resolved_routine_name = matched_routine.name
-        else:
-            created_routine = await create_routine(
-                user_id, RoutineCreate(name=cleaned_routine_name)
-            )
-            resolved_routine_id = created_routine.id
-            resolved_routine_name = created_routine.name
-
-    active_by_title: dict[str, HabitView] = {}
-    for existing in active_habits:
-        active_by_title.setdefault(normalize_habit_title(existing.title), existing)
-
-    base_sort = (max((h.sort_order for h in active_habits), default=-1)) + 1
-
-    results_by_slot: dict[int, HabitView] = {}
-    to_create: list[tuple[int, HabitCreate]] = []
-    updated_count = 0
-
-    for idx, (draft, validated) in enumerate(
-        zip(deduped_drafts, validated_creates, strict=True)
-    ):
-        norm_title = normalize_habit_title(validated.title)
-        existing = active_by_title.get(norm_title)
-        if existing is not None:
-            fields_set = draft.model_fields_set
-            update_kwargs: dict[str, Any] = {
-                "title": validated.title,
-                "schedule_kind": validated.schedule_kind,
-                "interval_days": validated.interval_days,
-                "days_of_week": validated.days_of_week,
-                "day_of_month": validated.day_of_month,
-                "target_per_period": validated.target_per_period,
-                "scheduled_date": validated.scheduled_date,
-            }
-            if "entry_kind" in fields_set and draft.entry_kind is not None:
-                update_kwargs["entry_kind"] = validated.entry_kind
-            elif validated.schedule_kind == "once":
-                update_kwargs["entry_kind"] = "daily_plan"
-            if "category" in fields_set:
-                update_kwargs["category"] = validated.category
-            if "scheduled_time" in fields_set:
-                update_kwargs["scheduled_time"] = validated.scheduled_time
-            if "notes" in fields_set:
-                update_kwargs["notes"] = validated.notes
-            if resolved_routine_id is not None:
-                update_kwargs["routine_id"] = resolved_routine_id
-
-            updated_view = await update_habit(
-                user_id, existing.id, HabitUpdate(**update_kwargs)
-            )
-            if updated_view is not None:
-                results_by_slot[idx] = updated_view
-                updated_count += 1
-        else:
-            create_payload = validated.model_copy(
-                update={
-                    "routine_id": resolved_routine_id,
-                    "sort_order": base_sort + len(to_create),
-                }
-            )
-            to_create.append((idx, create_payload))
-
-    created_count = 0
-    if to_create:
-        created_views = await create_habits_batch(
-            user_id, [payload for _, payload in to_create]
-        )
-        for (slot, _), view in zip(to_create, created_views, strict=True):
-            results_by_slot[slot] = view
-        created_count = len(created_views)
-
-    saved_views = [
-        results_by_slot[i] for i in range(len(deduped_drafts)) if i in results_by_slot
-    ]
-    if not saved_views:
+    saved = await save_routine_plan_batch(user_id, entries, routine_name=routine_name)
+    if not saved.habits:
         return "Nothing saved.", None
 
     action = RoutineSavedAction(
-        routine_name=resolved_routine_name,
+        routine_name=saved.routine_name,
         habits=[
             RoutineHabitItem(
                 habit_id=h.id,
@@ -471,26 +356,21 @@ async def save_routine_plan_for_user(
                 entry_kind=h.entry_kind,
                 category=h.category,
             )
-            for h in saved_views
+            for h in saved.habits
         ],
     )
 
     parts: list[str] = []
-    if created_count:
-        parts.append(f"created {created_count}")
-    if updated_count:
-        parts.append(f"updated {updated_count}")
+    if saved.created_count:
+        parts.append(f"created {saved.created_count}")
+    if saved.updated_count:
+        parts.append(f"updated {saved.updated_count}")
     header = "Saved routine"
-    if resolved_routine_name:
-        header += f' "{resolved_routine_name}"'
+    if saved.routine_name:
+        header += f' "{saved.routine_name}"'
     header += f" ({', '.join(parts)}):"
-    items_text = "; ".join(f"{h.title} ({h.schedule_label})" for h in saved_views)
+    items_text = "; ".join(f"{h.title} ({h.schedule_label})" for h in saved.habits)
     return f"{header} {items_text}.", action
-
-
-async def _empty_routines() -> list[Any]:
-    """Return an empty list so ``asyncio.gather`` stays uniform."""
-    return []
 
 
 async def log_habit_for_user(
@@ -515,25 +395,11 @@ async def log_habit_for_user(
     except ValueError as exc:
         return f"Nothing logged: {exc}", None
 
-    active_habits = await _list_active_habits(user_id)
-    if not active_habits:
-        return "Nothing logged: there are no active habits yet.", None
-
-    matched, candidates = _match_active_habit(active_habits, habit_title)
+    matched, error_msg = await _resolve_unique_active_habit(
+        user_id, habit_title, verb="logged"
+    )
     if matched is None:
-        if len(candidates) > 1:
-            options = "; ".join(h.title for h in candidates)
-            return (
-                f"Nothing logged: several habits match ({options}). "
-                "Ask which one without guessing.",
-                None,
-            )
-        available = "; ".join(h.title for h in active_habits)
-        return (
-            f'Nothing logged: no active habit matches "{habit_title}". '
-            f"Active habits: {available}.",
-            None,
-        )
+        return error_msg or "Nothing logged.", None
 
     log_view = await upsert_habit_log(
         user_id,
@@ -572,25 +438,11 @@ async def archive_habit_for_user(
     Returns:
         Tuple of ``(model_confirmation_message, HabitArchivedAction | None)``.
     """
-    active_habits = await _list_active_habits(user_id)
-    if not active_habits:
-        return "Nothing paused: there are no active habits yet.", None
-
-    matched, candidates = _match_active_habit(active_habits, habit_title)
+    matched, error_msg = await _resolve_unique_active_habit(
+        user_id, habit_title, verb="paused"
+    )
     if matched is None:
-        if len(candidates) > 1:
-            options = "; ".join(h.title for h in candidates)
-            return (
-                f"Nothing paused: several habits match ({options}). "
-                "Ask which one without guessing.",
-                None,
-            )
-        available = "; ".join(h.title for h in active_habits)
-        return (
-            f'Nothing paused: no active habit matches "{habit_title}". '
-            f"Active habits: {available}.",
-            None,
-        )
+        return error_msg or "Nothing paused.", None
 
     archived = await archive_habit_service(user_id, matched.id)
     if archived is None:
