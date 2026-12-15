@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -667,3 +668,36 @@ async def test_judgment_overlaps_the_checkpoint_read():
         elapsed = time.perf_counter() - start
 
     assert elapsed < 0.35, f"judgment and checkpoint read ran serially ({elapsed:.2f}s)"
+
+
+async def test_discarded_failing_judgment_logs_and_does_not_fail_paused_turn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    graph = _mock_graph(is_paused=True)
+
+    async def slow_state(_config):
+        await asyncio.sleep(0.05)
+        return MagicMock(next=("present",))
+
+    resumed_state = MagicMock(next=())
+
+    async def state_side_effect(config):
+        if graph.aget_state.await_count == 1:
+            return await slow_state(config)
+        return resumed_state
+
+    graph.aget_state = AsyncMock(side_effect=state_side_effect)
+
+    async def exploding_judgment(_message: str):
+        raise RuntimeError("glide unexpected failure")
+
+    with (
+        caplog.at_level(logging.WARNING, logger="backend.agent.orchestrator"),
+        patch("backend.agent.orchestrator.build_graph", return_value=graph),
+        patch("backend.agent.orchestrator.judge_message", new=exploding_judgment),
+    ):
+        result = await handle_message("user-1", "confirm", "thread-1", None)
+
+    assert result["status"] == "success"
+    assert "Background task judge_message failed" in caplog.text
+    assert "glide unexpected failure" in caplog.text

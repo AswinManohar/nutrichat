@@ -59,6 +59,7 @@ def _engine() -> AsyncEngine:
     return create_async_engine(url, **build_engine_kwargs(url))
 
 
+@lru_cache(maxsize=1)
 def get_session() -> async_sessionmaker[AsyncSession]:
     """Return a cached async session factory. Call inside async functions."""
     return async_sessionmaker(_engine(), class_=AsyncSession, expire_on_commit=False)
@@ -73,5 +74,9 @@ async def dispose_engine() -> None:
     end of each invocation, or the next invocation's loop will fail with
     "Future attached to a different loop".
     """
-    await _engine().dispose()
-    _engine.cache_clear()
+    try:
+        if _engine.cache_info().currsize:
+            await _engine().dispose()
+    finally:
+        get_session.cache_clear()
+        _engine.cache_clear()

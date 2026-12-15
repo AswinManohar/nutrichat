@@ -108,18 +108,19 @@ class CapabilityRegistry:
         Returns:
             Active capabilities in registration order.
         """
-        active_domains = set(domains)
+        active_domains = frozenset(domains) if domains else frozenset()
         features = get_tunables().features
         resolved: list[Capability] = []
         for cap in self._capabilities.values():
+            if not (cap.always_attach or cap.domain in active_domains):
+                continue
             if cap.feature_flag is not None and not bool(
                 getattr(features, cap.feature_flag, False)
             ):
                 continue
             if not cap.is_enabled(user_id):
                 continue
-            if cap.always_attach or cap.domain in active_domains:
-                resolved.append(cap)
+            resolved.append(cap)
         return resolved
 
 
