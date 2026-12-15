@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from functools import lru_cache
 
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from pydantic import BaseModel, ConfigDict
@@ -88,16 +89,24 @@ class ContextBundle(BaseModel):
     profile_active: bool = False
     profile: list[MemoryFact] = []
     staples: dict[str, list[str]] = {}
+    goals_loaded: bool = False
+    today_totals_loaded: bool = False
 
     model_config = ConfigDict(extra="forbid")
 
 
-async def _embed_query(text: str) -> list[float]:
-    embeddings = GoogleGenerativeAIEmbeddings(
+@lru_cache(maxsize=2)
+def _embeddings_client(api_key: str) -> GoogleGenerativeAIEmbeddings:
+    """Return a cached Gemini embeddings client keyed by API key."""
+    return GoogleGenerativeAIEmbeddings(
         model=EMBEDDING_MODEL,
-        google_api_key=os.environ.get("GOOGLE_API_KEY", ""),
+        google_api_key=api_key,
         output_dimensionality=EMBEDDING_DIM,
     )
+
+
+async def _embed_query(text: str) -> list[float]:
+    embeddings = _embeddings_client(os.environ.get("GOOGLE_API_KEY", ""))
     return await embeddings.aembed_query(text)
 
 
@@ -221,6 +230,7 @@ async def load_restrictions(user_id: str) -> ContextBundle:
         goals=goals,
         profile_active=use_profile,
         profile=facts,
+        goals_loaded=True,
     )
 
 
@@ -280,6 +290,8 @@ async def build_context(user_id: str, user_message: str | None = None) -> Contex
         profile_active=use_profile,
         profile=profile,
         staples=staples,
+        goals_loaded=True,
+        today_totals_loaded=True,
     )
 
 

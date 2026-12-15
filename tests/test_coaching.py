@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import time
 from datetime import date, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -259,6 +261,70 @@ async def test_fetch_data_include_foods_attaches_breakdown():
 
     foods_mock.assert_awaited_once()
     assert data["foods"] == breakdown
+
+
+async def test_fetch_data_runs_independent_queries_in_parallel():
+    delay_s = 0.15
+    parsed = QueryParsed(
+        time_range="last_30_days",
+        nutrients=["protein_g", "Vitamin B12, total"],
+        include_goals=True,
+        include_foods=True,
+    )
+    goal = UserGoal(
+        user_id="user-1",
+        kcal_goal=2000.0,
+        protein_goal=150.0,
+        fiber_goal=30.0,
+        dietary_prefs={},
+        streak_days=1,
+    )
+
+    async def slow_macros(*_args, **_kwargs):
+        await asyncio.sleep(delay_s)
+        return {"kcal": 1800.0, "protein_g": 120.0, "n_meals": 3}
+
+    async def slow_micros(*_args, **_kwargs):
+        await asyncio.sleep(delay_s)
+        return {"Vitamin B12, total": {"amount": 2.4, "unit": "UG"}}
+
+    async def slow_foods(*_args, **_kwargs):
+        await asyncio.sleep(delay_s)
+        return {"top_foods_by_frequency": []}
+
+    session = MagicMock()
+
+    async def slow_goal(_model, _uid):
+        await asyncio.sleep(delay_s)
+        return goal
+
+    session.get = AsyncMock(side_effect=slow_goal)
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session_factory = MagicMock(return_value=session)
+
+    with (
+        patch("backend.agent.coaching.get_macros_for_range", side_effect=slow_macros),
+        patch(
+            "backend.agent.coaching.get_micronutrients_for_range",
+            side_effect=slow_micros,
+        ),
+        patch(
+            "backend.agent.coaching.get_food_breakdown_for_range",
+            side_effect=slow_foods,
+        ),
+        patch("backend.agent.coaching.get_session", return_value=session_factory),
+    ):
+        start = time.perf_counter()
+        data = await fetch_data("user-1", parsed)
+        elapsed = time.perf_counter() - start
+
+    # 4 independent sleeps of 0.15s = 0.60s if serial; parallel should stay ~0.15s.
+    assert elapsed < 0.35, f"fetch_data ran serially ({elapsed:.2f}s)"
+    assert data["macros"]["protein_g"] == 120.0
+    assert data["micronutrients"]["Vitamin B12, total"]["amount"] == 2.4
+    assert data["goals"]["protein_goal"] == 150.0
+    assert data["foods"] == {"top_foods_by_frequency": []}
 
 
 async def test_handle_food_only_question_skips_no_data_exit():

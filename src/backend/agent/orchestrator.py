@@ -218,11 +218,14 @@ async def handle_message(
         graph = _graph_for(checkpointer)
         config = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
 
-        judgment_task = (
-            asyncio.create_task(judge_message(user_input))
-            if not image_b64 and user_input.strip()
-            else None
-        )
+        judgment_task: (
+            asyncio.Task[tuple[RoutingJudgment | None, str | None]] | None
+        ) = None
+        if not image_b64 and user_input.strip():
+            judgment_task = asyncio.create_task(
+                judge_message(user_input), name="judge_message"
+            )
+            judgment_task.add_done_callback(_log_task_exception)
         try:
             current_state = await graph.aget_state(config)
         except BaseException:
@@ -270,12 +273,25 @@ async def handle_message(
     return result
 
 
+def _log_task_exception(task: asyncio.Task[Any]) -> None:
+    """Log unhandled exceptions from background tasks so failures stay visible."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning("Background task %s failed: %s", task.get_name(), exc)
+
+
 async def _discard(task: asyncio.Task[Any] | None) -> None:
-    """Cancel a judgment the turn no longer needs and wait for it to finish."""
+    """Cancel a judgment the turn no longer needs and wait for it to finish.
+
+    Any unexpected exception from the discarded task is already logged by
+    :func:`_log_task_exception` and must not fail a paused card turn.
+    """
     if task is None:
         return
     task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
+    with contextlib.suppress(asyncio.CancelledError, Exception):
         await task
 
 

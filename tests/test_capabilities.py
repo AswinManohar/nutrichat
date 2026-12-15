@@ -27,6 +27,7 @@ from pydantic_ai.toolsets import FunctionToolset
 from sqlalchemy import text as sa_text
 
 from backend.agent import coaching
+from backend.agent import context as context_mod
 from backend.agent.actions import (
     CoachAction,
     DietSettingAction,
@@ -596,3 +597,179 @@ async def test_micronutrient_short_circuit_skipped_for_non_nutrition_domains() -
                 USER, "how much water did I drink today?"
             )
         assert "don't have data on water" in nutrition_res.message
+
+
+# ---------------------------------------------------------------------------
+# 7. Hot-path efficiency: single UserGoal & TodayTotals lookup + cached clients
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("has_goal_row", [True, False])
+async def test_coaching_turn_reads_user_goal_and_today_totals_at_most_once(
+    has_goal_row: bool,
+) -> None:
+    """A full coaching turn with include_goals + needs_guidance queries UserGoal
+    and get_today_totals at most once (down from 3 and 2 respectively)."""
+    goal_row = (
+        UserGoal(
+            user_id=USER,
+            kcal_goal=2000.0,
+            protein_goal=140.0,
+            fiber_goal=30.0,
+            dietary_prefs={"vegan": True},
+            conditions=["prediabetes"],
+            streak_days=4,
+        )
+        if has_goal_row
+        else None
+    )
+
+    user_goal_lookups = 0
+    today_totals_lookups = 0
+
+    async def counting_get(model, uid):
+        nonlocal user_goal_lookups
+        if model is UserGoal:
+            user_goal_lookups += 1
+            return goal_row
+        return None
+
+    async def counting_today_totals(_uid: str) -> TodayTotals:
+        nonlocal today_totals_lookups
+        today_totals_lookups += 1
+        return TodayTotals(kcal=900.0, protein_g=60.0, fiber_g=12.0, n_meals=2)
+
+    session = MagicMock()
+    session.get = AsyncMock(side_effect=counting_get)
+    exec_result = MagicMock()
+    exec_result.scalars.return_value.first.return_value = None
+    session.execute = AsyncMock(return_value=exec_result)
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session_factory = MagicMock(return_value=session)
+
+    parsed = QueryParsed(
+        time_range="today",
+        nutrients=[],
+        include_goals=True,
+        needs_guidance=True,
+    )
+
+    with (
+        patch("backend.agent.context.get_session", return_value=session_factory),
+        patch("backend.agent.coaching.get_session", return_value=session_factory),
+        patch(
+            "backend.agent.context.get_today_totals", side_effect=counting_today_totals
+        ),
+        patch(
+            "backend.agent.coaching.get_today_totals", side_effect=counting_today_totals
+        ),
+        patch("backend.agent.context.profile_active", return_value=True),
+        patch(
+            "backend.agent.context.load_profile",
+            new_callable=AsyncMock,
+            return_value=[],
+        ),
+        patch(
+            "backend.agent.context.fetch_staples",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch(
+            "backend.agent.coaching.get_coaching_history",
+            new_callable=AsyncMock,
+            return_value=[],
+        ),
+        patch(
+            "backend.agent.coaching.parse_query",
+            new_callable=AsyncMock,
+            return_value=parsed,
+        ),
+        patch(
+            "backend.agent.coaching.retrieve",
+            new_callable=AsyncMock,
+            return_value=[],
+        ) as retrieve_mock,
+        patch(
+            "backend.agent.coaching.generate_response",
+            new_callable=AsyncMock,
+            return_value="Here is your guidance.",
+        ) as gen_mock,
+    ):
+        result = await CoachingAgent().handle(
+            USER, "is sugar ok and what should I eat to hit my goals?"
+        )
+
+    assert result.message == "Here is your guidance."
+    assert user_goal_lookups == 1, (
+        f"expected 1 UserGoal lookup, got {user_goal_lookups}"
+    )
+    assert today_totals_lookups == 1, (
+        f"expected 1 today_totals lookup, got {today_totals_lookups}"
+    )
+
+    expected_conditions = ["prediabetes"] if has_goal_row else []
+    retrieve_mock.assert_awaited_once_with(
+        "is sugar ok and what should I eat to hit my goals?", expected_conditions
+    )
+
+    _, data = gen_mock.await_args.args
+    assert data["today_totals"]["kcal"] == 900.0
+    if has_goal_row:
+        assert data["goals"] == {
+            "kcal_goal": 2000.0,
+            "protein_goal": 140.0,
+            "fiber_goal": 30.0,
+            "dietary_prefs": {"vegan": True},
+        }
+    else:
+        assert "goals" not in data
+
+
+async def test_get_session_caches_factory_identity_and_clears_on_dispose(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        "DATABASE_URL", "postgresql+asyncpg://user:pass@127.0.0.1:5411/testdb"
+    )
+    await dispose_engine()
+    try:
+        first = get_session()
+        second = get_session()
+        assert first is second
+
+        await dispose_engine()
+        third = get_session()
+        fourth = get_session()
+        assert third is fourth
+        assert third is not first
+    finally:
+        await dispose_engine()
+
+
+async def test_embeddings_client_is_cached_per_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context_mod._embeddings_client.cache_clear()
+    created: list[MagicMock] = []
+
+    def fake_embeddings(**_kwargs):
+        client = MagicMock()
+        client.aembed_query = AsyncMock(return_value=[0.5] * 4)
+        created.append(client)
+        return client
+
+    try:
+        with patch.object(
+            context_mod, "GoogleGenerativeAIEmbeddings", side_effect=fake_embeddings
+        ):
+            monkeypatch.setenv("GOOGLE_API_KEY", "key-a")
+            await context_mod._embed_query("first")
+            await context_mod._embed_query("second")
+            assert len(created) == 1
+
+            monkeypatch.setenv("GOOGLE_API_KEY", "key-b")
+            await context_mod._embed_query("third")
+            assert len(created) == 2
+    finally:
+        context_mod._embeddings_client.cache_clear()

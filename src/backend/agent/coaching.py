@@ -4,9 +4,9 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from datetime import date, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai import Agent, RunContext
@@ -29,6 +29,8 @@ from backend.agent.capabilities import (
     DomainName,
 )
 from backend.agent.context import (
+    ContextBundle,
+    GoalSummary,
     build_context,
     build_restrictions_prompt,
     build_system_prompt,
@@ -46,6 +48,7 @@ from backend.core.nutrition_day import nutrition_today
 from backend.db.models import UserGoal
 from backend.db.redis_client import (
     CoachingTurn,
+    TodayTotals,
     get_coaching_history,
     get_today_totals,
 )
@@ -255,11 +258,6 @@ def _user_context_instructions(ctx: RunContext[CoachDeps]) -> str:
     return "\n\n".join(block for block in blocks if block)
 
 
-def _render_history_text(history: Sequence[CoachingTurn]) -> str:
-    """Render recent turns as a plain-text transcript for the parse prompt."""
-    return "\n".join(f"{t.role}: {t.content}" for t in history)
-
-
 def _history_to_messages(history: Sequence[CoachingTurn]) -> list[ModelMessage]:
     """Convert stored turns into pydantic-ai message_history objects."""
     messages: list[ModelMessage] = []
@@ -288,10 +286,8 @@ async def parse_query(
     today = nutrition_today()
     blocks = [f"Today's date is {today.isoformat()}."]
     if history:
-        blocks.append(
-            "Recent conversation (for resolving follow-ups):\n"
-            + _render_history_text(history)
-        )
+        transcript = "\n".join(f"{t.role}: {t.content}" for t in history)
+        blocks.append(f"Recent conversation (for resolving follow-ups):\n{transcript}")
     blocks.append(f"Current message: {message}" if history else message)
     result = await _parse_agent.run("\n\n".join(blocks))
     record_run_cost(result, FLASH_LITE_MODEL, operation="parse_query")
@@ -349,16 +345,69 @@ def _build_period(date_from: date, date_to: date, label: str) -> dict:
     }
 
 
-async def fetch_data(user_id: str, parsed: QueryParsed) -> dict:
+_UNSET: Any = object()
+
+
+def _goal_to_data_dict(goal: GoalSummary | UserGoal) -> dict[str, Any]:
+    """Format a GoalSummary or UserGoal row for the coaching data payload."""
+    return {
+        "kcal_goal": goal.kcal_goal,
+        "protein_goal": goal.protein_goal,
+        "fiber_goal": goal.fiber_goal,
+        "dietary_prefs": goal.dietary_prefs,
+    }
+
+
+async def _fetch_today_or_macros(
+    user_id: str, parsed: QueryParsed
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """Fetch today's totals, falling back to Postgres range macros on Redis error."""
+    try:
+        totals = await get_today_totals(user_id)
+        today = nutrition_today()
+        return (
+            "today_totals",
+            totals.model_dump(),
+            _build_period(today, today, "today"),
+        )
+    except (RedisError, OSError):
+        # Redis unavailable — fall back to Postgres (coaching spec §6).
+        date_from, date_to = _resolve_date_range(parsed)
+        macros = await get_macros_for_range(user_id, date_from, date_to)
+        return "macros", macros, _build_period(date_from, date_to, parsed.time_range)
+
+
+async def _fetch_goal_dict(user_id: str) -> dict[str, Any] | None:
+    """Read the user's goal row for fetch_data when not preloaded."""
+    session_factory = get_session()
+    async with session_factory() as session:
+        goal = await session.get(UserGoal, user_id)
+    return _goal_to_data_dict(goal) if goal is not None else None
+
+
+async def fetch_data(
+    user_id: str,
+    parsed: QueryParsed,
+    *,
+    goals: GoalSummary | None = _UNSET,
+    today_totals: TodayTotals | None = None,
+) -> dict:
     """Fetch grounding data for the response generator per the data fetcher table.
 
-    Today + macro-only queries hit Redis (falling back to Postgres on
-    Redis errors). Any other macro range, or any micronutrient query, hits
-    Postgres directly. Goals are fetched alongside when requested.
+    Today + macro-only queries hit today's totals (falling back to Postgres
+    range macros on Redis errors). Any other macro range, or any micronutrient
+    query, hits Postgres directly. Independent reads run concurrently via
+    ``asyncio.gather``. When the caller has already loaded ``goals`` or
+    ``today_totals`` in the same turn (via ``build_context`` /
+    ``load_restrictions``), pass them in to avoid redundant DB round trips.
 
     Args:
         user_id: Supabase Auth UUID.
         parsed: Output of parse_query().
+        goals: Preloaded ``GoalSummary`` (or ``None`` if confirmed absent) to
+            reuse instead of re-querying ``user_goal``. Omit to query DB.
+        today_totals: Preloaded ``TodayTotals`` to reuse for today-only macro
+            queries instead of re-querying ``meal_log``.
 
     Returns:
         Dict with any of "today_totals", "macros", "micronutrients",
@@ -367,48 +416,61 @@ async def fetch_data(user_id: str, parsed: QueryParsed) -> dict:
     macro_nutrients = [n for n in parsed.nutrients if n in _MACRO_ALIASES]
     micro_nutrients = [n for n in parsed.nutrients if n not in _MACRO_ALIASES]
 
-    data: dict = {}
+    data: dict[str, Any] = {}
+    pending: dict[str, Awaitable[Any]] = {}
+    date_range: tuple[date, date] | None = None
+
+    def _dates() -> tuple[date, date]:
+        nonlocal date_range
+        if date_range is None:
+            date_range = _resolve_date_range(parsed)
+        return date_range
 
     if macro_nutrients or not parsed.nutrients:
         if parsed.time_range == "today" and not micro_nutrients:
-            try:
-                totals = await get_today_totals(user_id)
-                data["today_totals"] = totals.model_dump()
+            if today_totals is not None:
+                data["today_totals"] = today_totals.model_dump()
                 today = nutrition_today()
                 data["period"] = _build_period(today, today, "today")
-            except (RedisError, OSError):
-                # Redis unavailable — fall back to Postgres (coaching spec §6).
-                date_from, date_to = _resolve_date_range(parsed)
-                data["macros"] = await get_macros_for_range(user_id, date_from, date_to)
-                data["period"] = _build_period(date_from, date_to, parsed.time_range)
+            else:
+                pending["today_or_macros"] = _fetch_today_or_macros(user_id, parsed)
         else:
-            date_from, date_to = _resolve_date_range(parsed)
-            data["macros"] = await get_macros_for_range(user_id, date_from, date_to)
+            date_from, date_to = _dates()
+            pending["macros"] = get_macros_for_range(user_id, date_from, date_to)
             data["period"] = _build_period(date_from, date_to, parsed.time_range)
 
     if micro_nutrients:
-        date_from, date_to = _resolve_date_range(parsed)
-        data["micronutrients"] = await get_micronutrients_for_range(
+        date_from, date_to = _dates()
+        pending["micronutrients"] = get_micronutrients_for_range(
             user_id, date_from, date_to, micro_nutrients
         )
-        if "period" not in data:
+        if "period" not in data and "today_or_macros" not in pending:
             data["period"] = _build_period(date_from, date_to, parsed.time_range)
 
     if parsed.include_goals:
-        session_factory = get_session()
-        async with session_factory() as session:
-            goal = await session.get(UserGoal, user_id)
-            if goal is not None:
-                data["goals"] = {
-                    "kcal_goal": goal.kcal_goal,
-                    "protein_goal": goal.protein_goal,
-                    "fiber_goal": goal.fiber_goal,
-                    "dietary_prefs": goal.dietary_prefs,
-                }
+        if goals is not _UNSET:
+            if goals is not None:
+                data["goals"] = _goal_to_data_dict(goals)
+        else:
+            pending["goals"] = _fetch_goal_dict(user_id)
 
     if parsed.include_foods:
-        date_from, date_to = _resolve_date_range(parsed)
-        data["foods"] = await get_food_breakdown_for_range(user_id, date_from, date_to)
+        date_from, date_to = _dates()
+        pending["foods"] = get_food_breakdown_for_range(user_id, date_from, date_to)
+
+    if pending:
+        keys = list(pending)
+        results = await asyncio.gather(*(pending[k] for k in keys))
+        for key, value in zip(keys, results, strict=True):
+            if key == "today_or_macros":
+                field_name, payload, period = value
+                data[field_name] = payload
+                data["period"] = period
+            elif key == "goals":
+                if value is not None:
+                    data["goals"] = value
+            else:
+                data[key] = value
 
     return data
 
@@ -423,13 +485,14 @@ async def generate_response(
     user_id: str | None = None,
     domains: Sequence[DomainName] = (),
     actions: list[CoachAction] | None = None,
+    capabilities: Sequence[Capability] | None = None,
 ) -> str:
     """Generate a grounded natural-language answer from fetched data.
 
     Active capabilities are resolved via :data:`CAPABILITY_REGISTRY` from
-    ``user_id`` and ``domains``; only those capabilities attach toolsets and
-    prompt rules to this turn. Any typed tool side effects are appended to
-    ``actions`` when provided.
+    ``user_id`` and ``domains`` (unless already passed via ``capabilities``);
+    only those capabilities attach toolsets and prompt rules to this turn. Any
+    typed tool side effects are appended to ``actions`` when provided.
 
     Args:
         message: The user's original question.
@@ -446,13 +509,19 @@ async def generate_response(
             capability attachment.
         actions: Optional list sink populated with typed :data:`CoachAction`
             items emitted by tools during the run.
+        capabilities: Pre-resolved capabilities for this turn to avoid
+            resolving the registry twice.
 
     Returns:
         Natural language response, under 3 sentences, possibly carrying
         [n] citations into ``passages``.
     """
     content = f"User question: {message}\n\nData:\n{json.dumps(data, default=str)}"
-    active_caps = CAPABILITY_REGISTRY.resolve(user_id, domains)
+    active_caps = (
+        CAPABILITY_REGISTRY.resolve(user_id, domains)
+        if capabilities is None
+        else list(capabilities)
+    )
     toolsets = [cap.toolset for cap in active_caps] or None
     active_rules = tuple(cap.prompt_rules for cap in active_caps if cap.prompt_rules)
     deps = CoachDeps(
@@ -480,8 +549,9 @@ class RestrictionsUnavailableError(Exception):
     """
 
 
-async def _context_prompt(user_id: str, message: str) -> str:
-    """Build the per-user context block, falling back to restrictions only.
+async def _load_context(user_id: str, message: str) -> tuple[str, ContextBundle]:
+    """Load the per-user context bundle and render its prompt, falling back to
+    restrictions only.
 
     build_context fans out to Postgres, Redis and the Gemini embeddings API.
     Most of the context is an enrichment, so a failure there must not take
@@ -490,13 +560,18 @@ async def _context_prompt(user_id: str, message: str) -> str:
     restrictions) is then reloaded from Postgres alone. That second read
     runs only on the failure path, so a normal turn pays nothing for it.
 
+    Returns:
+        ``(context_prompt, context_bundle)`` so callers can reuse already-loaded
+        ``goals`` and ``today_totals`` without hitting Postgres again.
+
     Raises:
         RestrictionsUnavailableError: when the restrictions cannot be loaded
             either. Answering without them could suggest a food the user
             must not eat.
     """
     try:
-        return build_system_prompt(await build_context(user_id, message))
+        bundle = await build_context(user_id, message)
+        return build_system_prompt(bundle), bundle
     except Exception as exc:  # noqa: BLE001 — see docstring
         logger.warning(
             "build_context failed for %s, coaching with restrictions only: %s",
@@ -504,33 +579,37 @@ async def _context_prompt(user_id: str, message: str) -> str:
             exc,
         )
     try:
-        return build_restrictions_prompt(await load_restrictions(user_id))
+        bundle = await load_restrictions(user_id)
+        return build_restrictions_prompt(bundle), bundle
     except Exception as exc:  # noqa: BLE001 — any failure here must stop the turn
         logger.error("loading restrictions failed for %s: %s", user_id, exc)
         raise RestrictionsUnavailableError(user_id) from exc
 
 
-async def _user_conditions(user_id: str) -> list[str]:
-    """Read ``user_goal.conditions`` for retrieval filtering ([] if no row)."""
-    session_factory = get_session()
-    async with session_factory() as session:
-        goal = await session.get(UserGoal, user_id)
-        return list(goal.conditions or []) if goal is not None else []
-
-
-async def _retrieve_for(user_id: str, message: str) -> list[RetrievedChunk]:
-    """Retrieve guideline passages for this user; [] on any failure."""
-    try:
-        conditions = await _user_conditions(user_id)
-    except Exception as exc:  # noqa: BLE001 — retrieval must not fail the turn
-        logger.warning("reading conditions failed for %s: %s", user_id, exc)
-        conditions = []
-    return await retrieve(message, conditions)
-
-
-async def _none() -> list[RetrievedChunk]:
-    """Awaitable empty result, so gather() has a uniform shape."""
-    return []
+async def _maybe_retrieve(
+    user_id: str,
+    message: str,
+    *,
+    needs_guidance: bool,
+    conditions: Sequence[str] | None = None,
+) -> list[RetrievedChunk]:
+    """Retrieve guideline passages when needed, reusing preloaded conditions."""
+    if not needs_guidance:
+        return []
+    if conditions is not None:
+        resolved_conditions = list(conditions)
+    else:
+        try:
+            session_factory = get_session()
+            async with session_factory() as session:
+                goal = await session.get(UserGoal, user_id)
+            resolved_conditions = (
+                list(goal.conditions or []) if goal is not None else []
+            )
+        except Exception as exc:  # noqa: BLE001 — retrieval must not fail the turn
+            logger.warning("reading conditions failed for %s: %s", user_id, exc)
+            resolved_conditions = []
+    return await retrieve(message, resolved_conditions)
 
 
 async def _load_one_capability_context(user_id: str, cap: Capability) -> str | None:
@@ -583,19 +662,44 @@ class CoachingAgent:
             requested range), plus the parsed query, retrieved passages,
             resolved citations, and typed tool actions.
         """
-        history = await get_coaching_history(user_id)
-        # Independent I/O: the parse call and the context fan-out don't
-        # depend on each other, so overlap them.
-        parsed, context_prompt = await asyncio.gather(
-            parse_query(message, history=history),
-            _context_prompt(user_id, message),
+
+        async def _parse_with_history() -> tuple[list[CoachingTurn], QueryParsed]:
+            turns = await get_coaching_history(user_id)
+            return turns, await parse_query(message, history=turns)
+
+        # Independent I/O: history + parse and the per-user context fan-out
+        # don't depend on each other, so overlap them from the start of the turn.
+        (history, parsed), (context_prompt, context_bundle) = await asyncio.gather(
+            _parse_with_history(),
+            _load_context(user_id, message),
         )
+        goals_known = context_bundle.goals is not None or context_bundle.goals_loaded
+        preloaded_goals = context_bundle.goals if goals_known else _UNSET
+        preloaded_conditions = (
+            (context_bundle.goals.conditions if context_bundle.goals else [])
+            if goals_known
+            else None
+        )
+        preloaded_today_totals = (
+            context_bundle.today_totals if context_bundle.today_totals_loaded else None
+        )
+
         active_caps = CAPABILITY_REGISTRY.resolve(user_id, parsed.domains)
         # Data fetch, guideline retrieval, and capability context providers
         # are independent, so overlap them.
         data, retrieved, cap_contexts = await asyncio.gather(
-            fetch_data(user_id, parsed),
-            _retrieve_for(user_id, message) if parsed.needs_guidance else _none(),
+            fetch_data(
+                user_id,
+                parsed,
+                goals=preloaded_goals,
+                today_totals=preloaded_today_totals,
+            ),
+            _maybe_retrieve(
+                user_id,
+                message,
+                needs_guidance=parsed.needs_guidance,
+                conditions=preloaded_conditions,
+            ),
             _load_capability_contexts(user_id, active_caps),
         )
         if cap_contexts:
@@ -633,6 +737,7 @@ class CoachingAgent:
             user_id=user_id,
             domains=parsed.domains,
             actions=actions,
+            capabilities=active_caps,
         )
         return CoachingResult(
             message=text,
