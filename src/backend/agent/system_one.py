@@ -169,6 +169,15 @@ def _get_client() -> httpx.AsyncClient | None:
     return _client
 
 
+async def close_client() -> None:
+    """Close the process-wide GLiDE HTTP client if it was initialized."""
+    global _client
+    if _client is not None:
+        client = _client
+        _client = None
+        await client.aclose()
+
+
 def warn_if_unconfigured() -> None:
     """Log one startup warning when GLiDE routing is not configured."""
     if not glide.api_key():

@@ -7,6 +7,7 @@ from sqlalchemy import text as sa_text
 from backend.config import get_tunables
 from backend.core.nutrition_day import (
     NUTRITION_DATE_SQL,
+    day_bounds,
     nutrition_today,
     sql_day_params,
 )
@@ -34,6 +35,24 @@ _CHECKUP_MACROS: dict[str, tuple[str, str]] = {
     "Protein": ("protein_g", "g"),
     "Fiber": ("fiber_g", "g"),
 }
+
+
+def _coarse_logged_bounds(
+    date_from: date, date_to: date | None = None
+) -> dict[str, datetime]:
+    """Index-friendly UTC bounds on ``logged_at`` enclosing a nutrition-date range.
+
+    ``NUTRITION_DATE_SQL`` wraps ``logged_at`` in a timezone expression and
+    cannot use ``ix_meal_log_user_logged_at``. Padding ``day_bounds`` by one
+    day on each side guarantees every row in ``[date_from, date_to]`` is
+    included while letting Postgres use the btree index.
+    """
+    logged_from, _ = day_bounds(date_from - timedelta(days=1))
+    bounds: dict[str, datetime] = {"logged_from": logged_from}
+    if date_to is not None:
+        _, logged_to = day_bounds(date_to + timedelta(days=1))
+        bounds["logged_to"] = logged_to
+    return bounds
 
 
 async def get_macros_for_range(
@@ -65,12 +84,16 @@ async def get_macros_for_range(
                 "COUNT(*) AS n_meals "
                 "FROM meal_log "
                 "WHERE user_id = :user_id "
+                "AND logged_at >= :logged_from "
+                "AND logged_at < :logged_to "
+                "AND deleted_at IS NULL "
                 "AND " + NUTRITION_DATE_SQL + " BETWEEN :date_from AND :date_to"
             ),
             {
                 "user_id": user_id,
                 "date_from": date_from,
                 "date_to": date_to,
+                **_coarse_logged_bounds(date_from, date_to),
                 **sql_day_params(),
             },
         )
@@ -92,8 +115,8 @@ async def get_micronutrients_for_range(
     """Sum micronutrient totals from `meal_log.entities` JSONB over a range.
 
     Unnests each meal's `entities` array (one element per logged food item,
-    each with a `nutrients` dict keyed by USDA nutrient name) and sums the
-    requested nutrients.
+    each with a `nutrients` dict keyed by USDA nutrient name) and sums all
+    requested nutrients in a single query.
 
     Args:
         user_id: Supabase Auth UUID.
@@ -106,33 +129,46 @@ async def get_micronutrients_for_range(
         Dict keyed by nutrient name, mapping to {"amount": total, "unit":
         unit}. Nutrients not found in any logged item are omitted.
     """
-    results: dict[str, dict[str, float | str]] = {}
-    async with get_session()() as session:
-        for nutrient in nutrient_names:
-            result = await session.execute(
-                sa_text(
-                    "SELECT "
-                    "SUM((item->'nutrients'->:nutrient->>'amount')::float) AS total, "
-                    "MAX(item->'nutrients'->:nutrient->>'unit') AS unit "
-                    "FROM meal_log, "
-                    "jsonb_array_elements(entities) AS item "
-                    "WHERE user_id = :user_id "
-                    "AND " + NUTRITION_DATE_SQL + " BETWEEN :date_from AND :date_to "
-                    "AND item->'nutrients' ? :nutrient"
-                ),
-                {
-                    "user_id": user_id,
-                    "date_from": date_from,
-                    "date_to": date_to,
-                    "nutrient": nutrient,
-                    **sql_day_params(),
-                },
-            )
-            row = result.one()
-            if row.total is not None:
-                results[nutrient] = {"amount": float(row.total), "unit": row.unit}
+    if not nutrient_names:
+        return {}
 
-    return results
+    async with get_session()() as session:
+        result = await session.execute(
+            sa_text(
+                "SELECT "
+                "kv.key AS nutrient, "
+                "SUM((kv.value->>'amount')::float) AS total, "
+                "MAX(kv.value->>'unit') AS unit "
+                "FROM meal_log, "
+                "jsonb_array_elements(entities) AS item, "
+                "jsonb_each("
+                "CASE WHEN jsonb_typeof(item->'nutrients') = 'object' "
+                "THEN item->'nutrients' ELSE '{}'::jsonb END"
+                ") AS kv "
+                "WHERE user_id = :user_id "
+                "AND logged_at >= :logged_from "
+                "AND logged_at < :logged_to "
+                "AND deleted_at IS NULL "
+                "AND " + NUTRITION_DATE_SQL + " BETWEEN :date_from AND :date_to "
+                "AND kv.key = ANY(:nutrients) "
+                "GROUP BY kv.key"
+            ),
+            {
+                "user_id": user_id,
+                "date_from": date_from,
+                "date_to": date_to,
+                "nutrients": list(nutrient_names),
+                **_coarse_logged_bounds(date_from, date_to),
+                **sql_day_params(),
+            },
+        )
+        rows = result.all()
+
+    return {
+        row.nutrient: {"amount": float(row.total), "unit": row.unit}
+        for row in rows
+        if row.total is not None
+    }
 
 
 def _trend(cur_avg: float, prev_avg: float) -> tuple[float | None, str]:
@@ -352,6 +388,7 @@ async def get_food_breakdown_for_range(
         "user_id": user_id,
         "date_from": date_from,
         "date_to": date_to,
+        **_coarse_logged_bounds(date_from, date_to),
         **sql_day_params(),
     }
 
@@ -365,6 +402,8 @@ async def get_food_breakdown_for_range(
                 "FROM meal_log, "
                 "jsonb_array_elements(entities) AS item "
                 "WHERE user_id = :user_id "
+                "AND logged_at >= :logged_from "
+                "AND logged_at < :logged_to "
                 "AND " + NUTRITION_DATE_SQL + " BETWEEN :date_from AND :date_to "
                 "AND deleted_at IS NULL "
                 "GROUP BY item->>'food_name' "
@@ -390,6 +429,8 @@ async def get_food_breakdown_for_range(
                 "FROM meal_log, "
                 "jsonb_array_elements_text(flags->'junk_items') AS junk_item "
                 "WHERE user_id = :user_id "
+                "AND logged_at >= :logged_from "
+                "AND logged_at < :logged_to "
                 "AND " + NUTRITION_DATE_SQL + " BETWEEN :date_from AND :date_to "
                 "AND deleted_at IS NULL "
                 "AND (flags->>'has_junk')::boolean IS TRUE "
@@ -415,6 +456,8 @@ async def get_food_breakdown_for_range(
                 "FROM meal_log, "
                 "jsonb_array_elements(entities) AS item "
                 "WHERE user_id = :user_id "
+                "AND logged_at >= :logged_from "
+                "AND logged_at < :logged_to "
                 "AND " + NUTRITION_DATE_SQL + " BETWEEN :date_from AND :date_to "
                 "AND deleted_at IS NULL "
                 "AND item->>'kcal' IS NOT NULL "
@@ -539,11 +582,18 @@ async def get_category_breakdown(user_id: str, days: int) -> list[dict]:
                 "COALESCE(AVG(fiber_g), 0) AS avg_fiber_g, "
                 "COALESCE(SUM(kcal), 0) AS total_kcal "
                 "FROM meal_log "
-                "WHERE user_id = :user_id AND " + NUTRITION_DATE_SQL + " >= :date_from "
+                "WHERE user_id = :user_id "
+                "AND logged_at >= :logged_from "
+                "AND " + NUTRITION_DATE_SQL + " >= :date_from "
                 "AND deleted_at IS NULL "
                 "GROUP BY meal_type ORDER BY total_kcal DESC"
             ),
-            {"user_id": user_id, "date_from": date_from, **sql_day_params()},
+            {
+                "user_id": user_id,
+                "date_from": date_from,
+                **_coarse_logged_bounds(date_from),
+                **sql_day_params(),
+            },
         )
         rows = result.all()
 

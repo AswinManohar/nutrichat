@@ -30,9 +30,9 @@ from backend.core.nutrition_day import (
 )
 from backend.db.models import MealLog, UserMeal
 from backend.db.redis_client import (
+    TodayTotals,
     current_day_bounds,
     day_bounds_for_date,
-    get_today_totals,
 )
 from backend.db.session import get_session
 from backend.ratelimit import user_rate_limiter
@@ -47,27 +47,54 @@ CHAT_RATE_LIMIT = 20
 _MAX_USER_INPUT_CHARS = get_tunables().token_limits.max_user_input_chars
 
 
-async def _get_today_by_type(
+def _entities_list(entities_raw: list | str | None) -> list:
+    """Normalize a MealLog.entities value to a list.
+
+    The JSONB column is usually deserialized to a list already, but some
+    paths store or return it as a JSON string.
+
+    Args:
+        entities_raw: The raw value read from MealLog.entities.
+
+    Returns:
+        The parsed list of item dicts, or [] if entities_raw is falsy.
+    """
+    return (
+        entities_raw
+        if isinstance(entities_raw, list)
+        else json.loads(entities_raw or "[]")
+    )
+
+
+async def _get_today_summary(
     user_id: str,
     db: AsyncSession,
-) -> list[dict]:
-    """Return today's kcal total and item-name summary per meal_type.
+) -> tuple[TodayTotals, list[dict]]:
+    """Return today's macro totals and per-meal-type breakdown in one query.
 
-    Uses the same nutrition-day window as get_today_totals so that the
-    day boundary honours the configured reset hour.
+    Uses a single ``current_day_bounds()`` snapshot and one ``meal_log``
+    query so totals and ``by_type`` never drift across the 01:00 reset
+    boundary or scan the table twice.
 
     Args:
         user_id: The authenticated user's ID.
         db: Active async DB session.
 
     Returns:
-        List of dicts with keys meal_type, kcal (float), summary (str),
-        n_meals (int, count of meal_log rows of that meal_type today).
+        Tuple of (TodayTotals, list of per-meal-type summary dicts).
     """
     today_start, today_end = current_day_bounds()
 
     result = await db.execute(
-        select(MealLog.meal_type, MealLog.entities, MealLog.kcal)
+        select(
+            MealLog.meal_type,
+            MealLog.entities,
+            MealLog.kcal,
+            MealLog.protein_g,
+            MealLog.carbs_g,
+            MealLog.fat_g,
+            MealLog.fiber_g,
+        )
         .where(
             MealLog.user_id == user_id,
             MealLog.logged_at >= today_start,
@@ -78,13 +105,25 @@ async def _get_today_by_type(
     )
     rows = result.all()
 
+    kcal = protein_g = carbs_g = fat_g = fiber_g = 0.0
     by_type: dict[str, dict] = {}
-    for meal_type, entities_raw, meal_kcal in rows:
-        entities = (
-            entities_raw
-            if isinstance(entities_raw, list)
-            else json.loads(entities_raw or "[]")
-        )
+    for (
+        meal_type,
+        entities_raw,
+        meal_kcal,
+        meal_protein,
+        meal_carbs,
+        meal_fat,
+        meal_fiber,
+    ) in rows:
+        kcal_val = float(meal_kcal or 0)
+        kcal += kcal_val
+        protein_g += float(meal_protein or 0)
+        carbs_g += float(meal_carbs or 0)
+        fat_g += float(meal_fat or 0)
+        fiber_g += float(meal_fiber or 0)
+
+        entities = _entities_list(entities_raw)
         names = [item.get("food_name", "") for item in entities[:3]]
         summary = ", ".join(n for n in names if n)
         if len(entities) > 3:
@@ -96,10 +135,18 @@ async def _get_today_by_type(
                 "summary": summary,
                 "n_meals": 0,
             }
-        by_type[meal_type]["kcal"] += float(meal_kcal or 0)
+        by_type[meal_type]["kcal"] += kcal_val
         by_type[meal_type]["n_meals"] += 1
 
-    return list(by_type.values())
+    totals = TodayTotals(
+        kcal=kcal,
+        protein_g=protein_g,
+        carbs_g=carbs_g,
+        fat_g=fat_g,
+        fiber_g=fiber_g,
+        n_meals=len(rows),
+    )
+    return totals, list(by_type.values())
 
 
 class LogMealRequest(BaseModel):
@@ -287,11 +334,7 @@ def _dedup_result(row: MealLog) -> MealLogResult:
     insert) and the race path (insert loses a concurrent-duplicate race and
     we re-select the winner).
     """
-    entities = (
-        row.entities
-        if isinstance(row.entities, list)
-        else json.loads(row.entities or "[]")
-    )
+    entities = _entities_list(row.entities)
     return MealLogResult(
         meal_id=row.meal_id,
         meal_type=row.meal_type,
@@ -435,9 +478,8 @@ async def delete_meal_log(
 async def get_today(user_id: str = Depends(get_current_user_id)) -> dict:
     """Return today's macro totals plus a per-meal-type breakdown.
 
-    Combines the Redis-backed totals from get_today_totals with a live
-    per-meal-type breakdown built from meal_log rows in the current
-    nutrition-day window.
+    Computes both totals and per-meal-type summaries from a single
+    ``meal_log`` query in the current nutrition-day window.
 
     Args:
         user_id: Injected by the Supabase auth dependency.
@@ -446,10 +488,9 @@ async def get_today(user_id: str = Depends(get_current_user_id)) -> dict:
         Dict with kcal, protein_g, carbs_g, fat_g, fiber_g, n_meals, and
         by_type list.
     """
-    totals = await get_today_totals(user_id)
     session_factory = get_session()
     async with session_factory() as db:
-        by_type = await _get_today_by_type(user_id=user_id, db=db)
+        totals, by_type = await _get_today_summary(user_id=user_id, db=db)
     return {**totals.model_dump(), "by_type": by_type}
 
 
@@ -510,6 +551,7 @@ async def get_trends(
     meals are omitted — the frontend fills gaps as empty cells.
     """
     date_from = nutrition_today() - timedelta(days=days - 1)
+    logged_from, _ = day_bounds_for_date(date_from - timedelta(days=1))
     session_factory = get_session()
     async with session_factory() as session:
         result = await session.execute(
@@ -522,11 +564,18 @@ async def get_trends(
                 "COUNT(*) AS n_meals, "
                 "COUNT(*) FILTER (WHERE (flags->>'has_junk')::boolean) AS junk_meals "
                 "FROM meal_log "
-                "WHERE user_id = :user_id AND " + NUTRITION_DATE_SQL + " >= :date_from "
+                "WHERE user_id = :user_id "
+                "AND logged_at >= :logged_from "
+                "AND " + NUTRITION_DATE_SQL + " >= :date_from "
                 "AND deleted_at IS NULL "
                 "GROUP BY day ORDER BY day"
             ),
-            {"user_id": user_id, "date_from": date_from, **sql_day_params()},
+            {
+                "user_id": user_id,
+                "date_from": date_from,
+                "logged_from": logged_from,
+                **sql_day_params(),
+            },
         )
         return [
             DayTrend(
@@ -565,25 +614,6 @@ class MealLogDetail(MealLogSummary):
     items: list[dict]
 
     model_config = ConfigDict(extra="forbid")
-
-
-def _entities_list(entities_raw: list | str | None) -> list:
-    """Normalize a MealLog.entities value to a list.
-
-    The JSONB column is usually deserialized to a list already, but some
-    paths (see _get_today_by_type) store or return it as a JSON string.
-
-    Args:
-        entities_raw: The raw value read from MealLog.entities.
-
-    Returns:
-        The parsed list of item dicts, or [] if entities_raw is falsy.
-    """
-    return (
-        entities_raw
-        if isinstance(entities_raw, list)
-        else json.loads(entities_raw or "[]")
-    )
 
 
 @router.get("/log")

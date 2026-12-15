@@ -27,6 +27,7 @@ import sqlite3
 import threading
 import zlib
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 import backend
@@ -106,15 +107,9 @@ def database_path() -> Path:
     return Path(backend.__file__).parent / "data" / "usda_fdc.sqlite3"
 
 
-def is_available() -> bool:
-    """Check whether the local USDA database exists and can be opened.
-
-    Returns:
-        True if the database file exists and a read-only connection can be
-        opened against it. Never raises -- any failure is treated as
-        unavailable.
-    """
-    path = database_path()
+@lru_cache(maxsize=16)
+def _probe_available(path: Path) -> bool:
+    """Open ``path`` read-only and verify the ``food`` table is readable."""
     if not path.exists():
         return False
     try:
@@ -126,6 +121,25 @@ def is_available() -> bool:
         return True
     except sqlite3.Error:
         return False
+
+
+def clear_availability_cache() -> None:
+    """Clear the cached ``is_available()`` results (for tests)."""
+    _probe_available.cache_clear()
+
+
+def is_available() -> bool:
+    """Check whether the local USDA database exists and can be opened.
+
+    Result is cached per resolved ``database_path()`` so repeated callers do
+    not synchronously open/close SQLite on the event loop per entity.
+
+    Returns:
+        True if the database file exists and a read-only connection can be
+        opened against it. Never raises -- any failure is treated as
+        unavailable.
+    """
+    return _probe_available(database_path())
 
 
 def _get_connection() -> sqlite3.Connection:
@@ -145,6 +159,11 @@ def _get_connection() -> sqlite3.Connection:
     path = getattr(_local, "path", None)
     current_path = database_path()
     if conn is None or path != current_path:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
         conn = sqlite3.connect(f"file:{current_path}?mode=ro", uri=True)
         _local.conn = conn
         _local.path = current_path
@@ -322,15 +341,44 @@ def _head_match_supplement(
         limit: Max head-matching rows to add.
     """
     head = food_name.strip().lower()
-    rows = conn.execute(
-        """
-        SELECT fdc_id, description FROM food
-        WHERE lower(description) = ? OR lower(description) LIKE ?
-        ORDER BY length(description)
-        LIMIT ?
-        """,
-        (head, f"{head},%", limit),
-    ).fetchall()
+    if not head:
+        return
+
+    # Use FTS5's initial-token phrase operator (^) to narrow candidates via the
+    # inverted index instead of a full-table SCAN on `food`, then apply the
+    # exact head-segment check and shortest-first ordering in Python.
+    escaped = head.replace('"', '""')
+    fts_expr = f'^"{escaped}"'
+    try:
+        fts_rows = conn.execute(
+            """
+            SELECT f.fdc_id, f.description
+            FROM food_fts
+            JOIN food f ON f.fdc_id = food_fts.rowid
+            WHERE food_fts MATCH ?
+            """,
+            (fts_expr,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        rows = conn.execute(
+            """
+            SELECT fdc_id, description FROM food
+            WHERE lower(description) = ? OR lower(description) LIKE ?
+            ORDER BY length(description)
+            LIMIT ?
+            """,
+            (head, f"{head},%", limit),
+        ).fetchall()
+    else:
+        prefix = f"{head},"
+        matched = [
+            (fdc_id, description)
+            for fdc_id, description in fts_rows
+            if (low := description.lower()) == head or low.startswith(prefix)
+        ]
+        matched.sort(key=lambda row: (len(row[1]), row[0]))
+        rows = matched[:limit]
+
     for fdc_id, description in rows:
         candidates.setdefault(fdc_id, (description, 0.0))
 
@@ -407,31 +455,40 @@ def _load_row(
     return macros, nutrients
 
 
-def _load_candidate_summary(conn: sqlite3.Connection, fdc_id: int) -> dict:
-    """Load one candidate's data_type, kcal and protein per 100 g.
+def _load_candidate_summaries(
+    conn: sqlite3.Connection, fdc_ids: list[int]
+) -> dict[int, dict]:
+    """Batch-load data_type, kcal and protein per 100 g for candidate ids.
 
-    Cheaper than ``_load_row``: skips decompressing ``nutrients_z`` since
-    only the headline summary is needed for ``CandidateDetail`` (T034).
+    Cheaper than ``_load_row``: skips decompressing ``nutrients_z`` and runs a
+    single ``IN (...)`` query instead of one query per candidate.
 
     Args:
         conn: Open read-only connection.
-        fdc_id: FDC id to load.
+        fdc_ids: FDC ids to load.
 
     Returns:
-        Dict with fdc_id, data_type, kcal_per_100g, protein_g_per_100g.
+        Dict mapping fdc_id -> {fdc_id, data_type, kcal_per_100g,
+        protein_g_per_100g}.
     """
-    row = conn.execute(
-        "SELECT data_type, kcal, protein_g FROM food WHERE fdc_id = ?",
-        (fdc_id,),
-    ).fetchone()
-    raw_data_type, kcal, protein_g = row
+    if not fdc_ids:
+        return {}
+    placeholders = ",".join("?" for _ in fdc_ids)
+    rows = conn.execute(
+        f"SELECT fdc_id, data_type, kcal, protein_g FROM food "
+        f"WHERE fdc_id IN ({placeholders})",
+        fdc_ids,
+    ).fetchall()
     return {
-        "fdc_id": fdc_id,
-        "data_type": _DATA_TYPE_MAP.get(raw_data_type, raw_data_type),
-        "kcal_per_100g": kcal,
-        # Picker hint only, and clients require a number here; FDC reports
-        # protein for essentially every food, so an unknown reads as 0.
-        "protein_g_per_100g": protein_g or 0.0,
+        fdc_id: {
+            "fdc_id": fdc_id,
+            "data_type": _DATA_TYPE_MAP.get(raw_data_type, raw_data_type),
+            "kcal_per_100g": kcal,
+            # Picker hint only, and clients require a number here; FDC reports
+            # protein for essentially every food, so an unknown reads as 0.
+            "protein_g_per_100g": protein_g or 0.0,
+        }
+        for fdc_id, raw_data_type, kcal, protein_g in rows
     }
 
 
@@ -478,10 +535,12 @@ def lookup(
     macros, nutrients = _load_row(conn, best_fdc_id)
 
     top = ranked[:max_candidates]
-    candidate_details = []
-    for cand_fdc_id, (cand_description, _) in top:
-        summary = _load_candidate_summary(conn, cand_fdc_id)
-        candidate_details.append({**summary, "name": cand_description})
+    summaries = _load_candidate_summaries(conn, [fdc_id for fdc_id, _ in top])
+    candidate_details = [
+        {**summaries[cand_fdc_id], "name": cand_description}
+        for cand_fdc_id, (cand_description, _) in top
+        if cand_fdc_id in summaries
+    ]
 
     return LocalMatch(
         fdc_id=best_fdc_id,
@@ -582,7 +641,7 @@ def search_foods(query: str, limit: int = 10) -> list[LocalFoodHit]:
 
     conn = _get_connection()
     pool_size = max(limit, 25)
-    candidates = _fts_candidates(conn, tokens, pool_size)
+    candidates = _fts_candidates(conn, _search_terms(normalized), pool_size)
     _substring_rescue(conn, normalized, candidates, pool_size)
     _head_match_supplement(conn, normalized, candidates, pool_size)
     if not candidates:
@@ -594,17 +653,20 @@ def search_foods(query: str, limit: int = 10) -> list[LocalFoodHit]:
         reverse=True,
     )
 
+    top = ranked[:limit]
+    summaries = _load_candidate_summaries(conn, [fdc_id for fdc_id, _ in top])
     hits: list[LocalFoodHit] = []
-    for fdc_id, (description, _bm25) in ranked[:limit]:
-        macros, _nutrients = _load_row(conn, fdc_id)
-        data_type = _row_data_type(conn, fdc_id)
+    for fdc_id, (description, _bm25) in top:
+        summary = summaries.get(fdc_id)
+        if summary is None:
+            continue
         hits.append(
             LocalFoodHit(
                 fdc_id=fdc_id,
                 name=description,
-                data_type=data_type,
-                kcal_per_100g=macros["kcal"],
-                protein_g_per_100g=macros["protein_g"] or 0.0,
+                data_type=summary["data_type"],
+                kcal_per_100g=summary["kcal_per_100g"],
+                protein_g_per_100g=summary["protein_g_per_100g"],
             )
         )
     return hits
@@ -713,20 +775,3 @@ def portions_for(fdc_id: int) -> list[Portion]:
         )
         for amount, unit, description, modifier, grams in rows
     ]
-
-
-def _row_data_type(conn: sqlite3.Connection, fdc_id: int) -> str:
-    """Look up and normalise one food's ``data_type`` enum value.
-
-    Args:
-        conn: Open read-only connection.
-        fdc_id: FDC id to look up.
-
-    Returns:
-        One of "foundation", "sr_legacy", "survey_fndds".
-    """
-    row = conn.execute(
-        "SELECT data_type FROM food WHERE fdc_id = ?", (fdc_id,)
-    ).fetchone()
-    raw_data_type = row[0] if row else ""
-    return _DATA_TYPE_MAP.get(raw_data_type, raw_data_type)

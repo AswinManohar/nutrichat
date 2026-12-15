@@ -144,6 +144,32 @@ def test_save_meal_rejects_duplicate_name(
     assert resp.json() == {"detail": "name_taken"}
 
 
+def test_save_meal_integrity_error_maps_to_name_taken(
+    app_factory: Callable[..., FastAPI],
+    mock_session_factory: Callable[[MagicMock], MagicMock],
+) -> None:
+    client = TestClient(app_factory(my_meals.router))
+
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=_exec_returning(None))
+    session.add = MagicMock()
+    session.commit = AsyncMock(side_effect=IntegrityError("x", {}, Exception()))
+    session.rollback = AsyncMock()
+    factory = mock_session_factory(session)
+
+    with patch("backend.api.my_meals.get_session", return_value=factory):
+        resp = client.post(
+            "/my-meals",
+            json={
+                "name": "Chicken Biryani",
+                "ingredients": [{"food_name": "rice", "qty_g": 150, "kcal": 200}],
+            },
+        )
+    assert resp.status_code == 409
+    assert resp.json() == {"detail": "name_taken"}
+    session.rollback.assert_awaited_once()
+
+
 def _post_save(
     app_factory: Callable[..., FastAPI],
     mock_session_factory: Callable[[MagicMock], MagicMock],

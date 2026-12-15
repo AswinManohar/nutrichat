@@ -445,7 +445,11 @@ async def save_meal(
             **totals,
         )
         session.add(meal)
-        await session.commit()
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            raise HTTPException(status_code=409, detail="name_taken") from None
         await session.refresh(meal)
         base = _summary(meal)
         return MyMealDetail(

@@ -86,8 +86,10 @@ def fixture_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path
     db_path = tmp_path / "usda_fdc.sqlite3"
     _build_db(db_path)
     monkeypatch.setenv("USDA_DB_PATH", str(db_path))
+    usda_local.clear_availability_cache()
     usda_local._local = usda_local.threading.local()
     yield db_path
+    usda_local.clear_availability_cache()
     usda_local._local = usda_local.threading.local()
 
 
@@ -481,3 +483,96 @@ def test_normalize_generic_berry_only_rewrites_whole_query() -> None:
     assert _normalize_preparation("Mixed Berries") == "berries"
     assert _normalize_preparation("mixed berry yogurt") == "mixed berry yogurt"
     assert _normalize_preparation("blueberries") == "blueberries"
+
+
+def test_is_available_caches_per_path_and_clears(
+    fixture_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+    real_connect = usda_local.sqlite3.connect
+
+    def counting_connect(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(usda_local.sqlite3, "connect", counting_connect)
+    usda_local.clear_availability_cache()
+
+    assert usda_local.is_available() is True
+    assert usda_local.is_available() is True
+    assert calls == 1
+
+    usda_local.clear_availability_cache()
+    assert usda_local.is_available() is True
+    assert calls == 2
+
+
+def test_get_connection_closes_previous_connection_on_path_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_a = tmp_path / "a.sqlite3"
+    db_b = tmp_path / "b.sqlite3"
+    _build_db(db_a)
+    _build_db(db_b)
+
+    usda_local._local = usda_local.threading.local()
+    monkeypatch.setenv("USDA_DB_PATH", str(db_a))
+    conn_a = usda_local._get_connection()
+
+    monkeypatch.setenv("USDA_DB_PATH", str(db_b))
+    conn_b = usda_local._get_connection()
+    assert conn_b is not conn_a
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn_a.execute("SELECT 1")
+    conn_b.close()
+    usda_local._local = usda_local.threading.local()
+
+
+def test_search_foods_plural_ies_reaches_plural_description(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``search_foods`` must use ``_search_terms`` so -ies plurals match."""
+    rows = [
+        (3001, "Blueberries, frozen"),
+        (3002, "Cranberries, dried"),
+        # Pad with singular distractors so a pool without _search_terms misses.
+        *[(3100 + i, f"Blueberry syrup variant {i}") for i in range(30)],
+    ]
+    db_path = tmp_path / "plurals.sqlite3"
+    _build_db(db_path, rows)
+    monkeypatch.setenv("USDA_DB_PATH", str(db_path))
+    usda_local.clear_availability_cache()
+    usda_local._local = usda_local.threading.local()
+
+    hits = usda_local.search_foods("frozen blueberries", limit=5)
+    assert hits and hits[0].name == "Blueberries, frozen"
+
+    cran = usda_local.search_foods("dried cranberries", limit=5)
+    assert cran and cran[0].name == "Cranberries, dried"
+    usda_local.clear_availability_cache()
+    usda_local._local = usda_local.threading.local()
+
+
+async def test_usda_lookup_batch_checks_use_local_once_for_multiple_entities(
+    fixture_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.agent.tools import usda
+    from backend.agent.tools.meals import FoodEntity
+
+    calls = 0
+
+    def counting_use_local() -> bool:
+        nonlocal calls
+        calls += 1
+        return True
+
+    monkeypatch.setattr(usda, "_use_local", counting_use_local)
+    entities = [
+        FoodEntity(food_name="white rice", qty_g=100.0, unit="g"),
+        FoodEntity(food_name="banana", qty_g=100.0, unit="g"),
+        FoodEntity(food_name="cheese", qty_g=50.0, unit="g"),
+    ]
+    results = await usda.usda_lookup_batch(entities)
+    assert len(results) == 3
+    assert calls == 1
