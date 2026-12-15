@@ -1,21 +1,7 @@
 package app.mealsy.android.push
 
-import app.mealsy.data.api.AppMetaResponse
-import app.mealsy.data.api.CoachingFeedbackRequest
-import app.mealsy.data.api.GoalRequest
-import app.mealsy.data.api.GoalsResponse
-import app.mealsy.data.api.LogItemsRequest
-import app.mealsy.data.api.LogItemsResponse
-import app.mealsy.data.api.LogMyMealRequest
-import app.mealsy.data.api.LogTurnRequest
-import app.mealsy.data.api.LogTurnResponse
-import app.mealsy.data.api.MealLogDetailDto
-import app.mealsy.data.api.MealLogSummaryDto
-import app.mealsy.data.api.MealsyApi
-import app.mealsy.data.api.QuotaResponse
+import app.mealsy.android.testutil.StubMealsyApi
 import app.mealsy.data.api.RegisterDeviceRequest
-import app.mealsy.data.api.SaveMealRequest
-import app.mealsy.data.api.TodayResponse
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -24,121 +10,15 @@ import org.junit.Test
 import javax.inject.Provider
 
 /**
- * [MealsyApi] fake recording every `registerDevice`/`deleteDevice` call —
+ * [app.mealsy.data.api.MealsyApi] fake recording every `registerDevice`/`deleteDevice` call —
  * plain Retrofit interface, so faked directly rather than via MockWebServer
  * (as `AppNavViewModelTest` also does), since no HTTP layer is under test.
  */
-private class FakeMealsyApi : MealsyApi {
+private class FakeMealsyApi : StubMealsyApi() {
     val registeredTokens = mutableListOf<String>()
     val deletedTokens = mutableListOf<String>()
     var deleteDeviceShouldThrow: Boolean = false
     var registerDeviceShouldThrow: Boolean = false
-
-    override suspend fun logTurn(body: LogTurnRequest): LogTurnResponse = error("not used")
-
-    override suspend fun pending(id: String): LogTurnResponse = error("not used")
-
-    override suspend fun logItems(body: LogItemsRequest): LogItemsResponse = error("not used")
-
-    override suspend fun today(): TodayResponse = error("not used")
-
-    override suspend fun goals(): GoalsResponse = error("not used")
-
-    override suspend fun createGoals(body: GoalRequest): GoalsResponse = error("not used")
-
-    override suspend fun updateGoals(body: GoalRequest): GoalsResponse = error("not used")
-
-    override suspend fun quota(): QuotaResponse = error("not used")
-
-    override suspend fun appMeta(): AppMetaResponse = error("not used")
-
-    override suspend fun trends(days: Int) = error("not used")
-
-    override suspend fun categories(days: Int) = error("not used")
-
-    override suspend fun myMeals() = error("not used")
-
-    override suspend fun myMeal(id: String) = error("not used")
-
-    override suspend fun saveMeal(body: SaveMealRequest) = error("not used")
-
-    override suspend fun updateMyMeal(
-        id: String,
-        body: app.mealsy.data.api.UpdateMealRequest,
-    ): app.mealsy.data.api.MyMealDetailDto = error("not used")
-
-    override suspend fun logMyMeal(
-        id: String,
-        body: LogMyMealRequest,
-    ) = error("not used")
-
-    override suspend fun deleteMyMeal(id: String) = error("not used")
-
-    override suspend fun listMealLogs(
-        date: String?,
-        mealType: String?,
-    ): List<MealLogSummaryDto> = error("not used")
-
-    override suspend fun mealLog(id: String): MealLogDetailDto = error("not used")
-
-    override suspend fun deleteMealLog(id: String) = error("not used")
-
-    override suspend fun searchFoods(
-        q: String,
-        qtyG: Double,
-        limit: Int,
-    ) = error("not used")
-
-    override suspend fun getFood(
-        fdcId: Long,
-        qtyG: Double,
-    ) = error("not used")
-
-    override suspend fun deleteAccount() = error("not used")
-
-    override suspend fun coachingFeedback(
-        id: String,
-        body: CoachingFeedbackRequest,
-    ) = error("not used")
-
-    override suspend fun habitPlan(date: String?) = error("not used")
-
-    override suspend fun habitsHeatmap(
-        days: Int,
-        weeks: Int?,
-        includeOnce: Boolean,
-    ) = error("not used")
-
-    override suspend fun listHabits(includeArchived: Boolean) = error("not used")
-
-    override suspend fun createHabit(body: app.mealsy.data.api.HabitCreateRequestDto) = error("not used")
-
-    override suspend fun updateHabit(
-        habitId: String,
-        body: app.mealsy.data.api.HabitUpdateRequestDto,
-    ) = error("not used")
-
-    override suspend fun archiveHabit(habitId: String) = error("not used")
-
-    override suspend fun upsertHabitLog(
-        habitId: String,
-        logDate: String,
-        body: app.mealsy.data.api.HabitLogUpsertRequestDto,
-    ) = error("not used")
-
-    override suspend fun deleteHabitLog(
-        habitId: String,
-        logDate: String,
-    ) = error("not used")
-
-    override suspend fun listRoutines(includeArchived: Boolean) = error("not used")
-
-    override suspend fun createRoutine(body: app.mealsy.data.api.RoutineCreateRequestDto) = error("not used")
-
-    override suspend fun updateRoutine(
-        routineId: String,
-        body: app.mealsy.data.api.RoutineUpdateRequestDto,
-    ) = error("not used")
 
     override suspend fun registerDevice(body: RegisterDeviceRequest) {
         if (registerDeviceShouldThrow) throw RuntimeException("network down")

@@ -189,6 +189,10 @@ fun HabitHeatmapGrid(
     val capacity = safeRows * safeColumns
     val displayCells = remember(cells, capacity) { cells.takeLast(capacity) }
     val gridHeight = HEATMAP_TILE_SIZE * safeRows + HEATMAP_GAP * (safeRows - 1)
+    val doneColor = colors.olive
+    val missedColor = colors.divider
+    val restColor = remember(colors.inactive) { colors.inactive.copy(alpha = HEATMAP_REST_ALPHA) }
+    val futureColor = remember(colors.hairline) { colors.hairline.copy(alpha = HEATMAP_FUTURE_ALPHA) }
 
     val tapModifier =
         if (onSelectCell != null) {
@@ -250,13 +254,12 @@ fun HabitHeatmapGrid(
             val verticalOffsetPx = (maxTilePx - tileSizePx) / 2f
             val restDotRadiusPx = HEATMAP_REST_DOT_RADIUS.toPx()
             val futureDotRadiusPx = HEATMAP_FUTURE_DOT_RADIUS.toPx()
-            val futureStrokePx = HEATMAP_FUTURE_STROKE.toPx()
-            val doneColor = colors.olive
-            val missedColor = colors.divider
-            val restColor = colors.inactive.copy(alpha = HEATMAP_REST_ALPHA)
-            val futureColor = colors.hairline.copy(alpha = HEATMAP_FUTURE_ALPHA)
+            val futureStroke = Stroke(width = HEATMAP_FUTURE_STROKE.toPx())
+            val tileSize = Size(tileSizePx, tileSizePx)
+            val tileCornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx)
 
-            displayCells.forEachIndexed { index, cell ->
+            for (index in displayCells.indices) {
+                val cell = displayCells[index]
                 val col = index / safeRows
                 val row = index % safeRows
                 val left = col * colStepPx
@@ -268,8 +271,8 @@ fun HabitHeatmapGrid(
                         drawRoundRect(
                             color = doneColor,
                             topLeft = Offset(left, top),
-                            size = Size(tileSizePx, tileSizePx),
-                            cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx),
+                            size = tileSize,
+                            cornerRadius = tileCornerRadius,
                         )
                     }
 
@@ -277,8 +280,8 @@ fun HabitHeatmapGrid(
                         drawRoundRect(
                             color = missedColor,
                             topLeft = Offset(left, top),
-                            size = Size(tileSizePx, tileSizePx),
-                            cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx),
+                            size = tileSize,
+                            cornerRadius = tileCornerRadius,
                         )
                     }
 
@@ -295,7 +298,7 @@ fun HabitHeatmapGrid(
                             color = futureColor,
                             radius = futureDotRadiusPx,
                             center = center,
-                            style = Stroke(width = futureStrokePx),
+                            style = futureStroke,
                         )
                     }
                 }

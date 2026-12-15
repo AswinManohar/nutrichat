@@ -1,6 +1,7 @@
 package app.mealsy.android.ui.chat
 
 import android.graphics.Bitmap
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import app.mealsy.domain.CoachAction
 import app.mealsy.domain.ConfirmationCard
@@ -15,6 +16,7 @@ import javax.inject.Inject
  * A tiny pastel macro-metadata tag attached to a coach reply, e.g.
  * `412 kcal` / `28g protein` shown under the message that concluded a log.
  */
+@Immutable
 data class MacroTag(val text: String, val tone: PastelTone)
 
 /**
@@ -26,24 +28,28 @@ data class MacroTag(val text: String, val tone: PastelTone)
  * is interactive, and every other card is a frozen, collapsed record of what
  * happened to it.
  */
+@Immutable
 sealed interface ChatMsg {
     val id: String
 
     /** Epoch millis; the screen formats it as `07:39 PM`. */
     val timestampMillis: Long
 
+    @Immutable
     data class User(
         override val id: String,
         override val timestampMillis: Long,
         val text: String,
     ) : ChatMsg
 
+    @Immutable
     data class Photo(
         override val id: String,
         override val timestampMillis: Long,
         val bitmap: Bitmap,
     ) : ChatMsg
 
+    @Immutable
     data class Coach(
         override val id: String,
         override val timestampMillis: Long,
@@ -53,12 +59,14 @@ sealed interface ChatMsg {
         val feedback: Int? = null,
     ) : ChatMsg
 
+    @Immutable
     data class UpgradeNotice(
         override val id: String,
         override val timestampMillis: Long,
         val text: String,
     ) : ChatMsg
 
+    @Immutable
     data class Card(
         override val id: String,
         override val timestampMillis: Long,
@@ -66,6 +74,7 @@ sealed interface ChatMsg {
         val state: CardState,
     ) : ChatMsg
 
+    @Immutable
     data class RoutineCard(
         override val id: String,
         override val timestampMillis: Long,
@@ -76,6 +85,7 @@ sealed interface ChatMsg {
 }
 
 /** The lifecycle state of an inline [ChatMsg.Card], ported from `mealStore.ts`'s `stampResolvedCard`. */
+@Immutable
 sealed interface CardState {
     /** The newest paused card — fully interactive. */
     data object Active : CardState
@@ -84,6 +94,7 @@ sealed interface CardState {
     data object Swapping : CardState
 
     /** The card was confirmed and logged. */
+    @Immutable
     data class Logged(val label: String, val kcal: Int) : CardState
 
     /** A newer card superseded this one before it was ever confirmed. */

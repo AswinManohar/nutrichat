@@ -1,5 +1,6 @@
 package app.mealsy.android.ui.chat
 
+import app.mealsy.android.testutil.StubMealsyApi
 import app.mealsy.android.util.ConnectivityObserver
 import app.mealsy.data.repo.FoodRepository
 import app.mealsy.data.repo.FoodSearchHit
@@ -23,7 +24,7 @@ import org.junit.Before
 import org.junit.Test
 
 /** Records every query [search] was called with, so tests can assert stale-query cancellation. */
-private class RecordingFoodRepository : FoodRepository(FakeApiNotUsed()) {
+private class RecordingFoodRepository : FoodRepository(StubMealsyApi()) {
     val calls = mutableListOf<String>()
     val searchQtyGCalls = mutableListOf<Double>()
     val getFoodQtyGCalls = mutableListOf<Double>()
@@ -49,121 +50,6 @@ private class RecordingFoodRepository : FoodRepository(FakeApiNotUsed()) {
         if (getFoodShouldThrow) throw java.io.IOException("boom")
         return getFoodResult ?: sampleItem(fdcId)
     }
-}
-
-/** [FoodRepository] requires a [app.mealsy.data.api.MealsyApi]; unused by [RecordingFoodRepository]'s overrides. */
-private class FakeApiNotUsed : app.mealsy.data.api.MealsyApi by UnsupportedMealsyApi()
-
-private class UnsupportedMealsyApi : app.mealsy.data.api.MealsyApi {
-    override suspend fun logTurn(body: app.mealsy.data.api.LogTurnRequest) = error("unused")
-
-    override suspend fun pending(id: String) = error("unused")
-
-    override suspend fun logItems(body: app.mealsy.data.api.LogItemsRequest) = error("unused")
-
-    override suspend fun searchFoods(
-        q: String,
-        qtyG: Double,
-        limit: Int,
-    ) = error("unused")
-
-    override suspend fun getFood(
-        fdcId: Long,
-        qtyG: Double,
-    ) = error("unused")
-
-    override suspend fun today() = error("unused")
-
-    override suspend fun goals() = error("unused")
-
-    override suspend fun createGoals(body: app.mealsy.data.api.GoalRequest) = error("unused")
-
-    override suspend fun updateGoals(body: app.mealsy.data.api.GoalRequest) = error("unused")
-
-    override suspend fun quota() = error("unused")
-
-    override suspend fun registerDevice(body: app.mealsy.data.api.RegisterDeviceRequest) = error("unused")
-
-    override suspend fun deleteDevice(token: String) = error("unused")
-
-    override suspend fun appMeta() = error("unused")
-
-    override suspend fun trends(days: Int) = error("unused")
-
-    override suspend fun categories(days: Int) = error("unused")
-
-    override suspend fun myMeals() = error("unused")
-
-    override suspend fun myMeal(id: String) = error("unused")
-
-    override suspend fun saveMeal(body: app.mealsy.data.api.SaveMealRequest) = error("unused")
-
-    override suspend fun updateMyMeal(
-        id: String,
-        body: app.mealsy.data.api.UpdateMealRequest,
-    ): app.mealsy.data.api.MyMealDetailDto = error("unused")
-
-    override suspend fun logMyMeal(
-        id: String,
-        body: app.mealsy.data.api.LogMyMealRequest,
-    ) = error("unused")
-
-    override suspend fun deleteMyMeal(id: String) = error("unused")
-
-    override suspend fun listMealLogs(
-        date: String?,
-        mealType: String?,
-    ) = error("unused")
-
-    override suspend fun mealLog(id: String) = error("unused")
-
-    override suspend fun deleteMealLog(id: String) = error("unused")
-
-    override suspend fun deleteAccount() = error("unused")
-
-    override suspend fun coachingFeedback(
-        id: String,
-        body: app.mealsy.data.api.CoachingFeedbackRequest,
-    ) = error("unused")
-
-    override suspend fun habitPlan(date: String?) = error("unused")
-
-    override suspend fun habitsHeatmap(
-        days: Int,
-        weeks: Int?,
-        includeOnce: Boolean,
-    ) = error("unused")
-
-    override suspend fun listHabits(includeArchived: Boolean) = error("unused")
-
-    override suspend fun createHabit(body: app.mealsy.data.api.HabitCreateRequestDto) = error("unused")
-
-    override suspend fun updateHabit(
-        habitId: String,
-        body: app.mealsy.data.api.HabitUpdateRequestDto,
-    ) = error("unused")
-
-    override suspend fun archiveHabit(habitId: String) = error("unused")
-
-    override suspend fun upsertHabitLog(
-        habitId: String,
-        logDate: String,
-        body: app.mealsy.data.api.HabitLogUpsertRequestDto,
-    ) = error("unused")
-
-    override suspend fun deleteHabitLog(
-        habitId: String,
-        logDate: String,
-    ) = error("unused")
-
-    override suspend fun listRoutines(includeArchived: Boolean) = error("unused")
-
-    override suspend fun createRoutine(body: app.mealsy.data.api.RoutineCreateRequestDto) = error("unused")
-
-    override suspend fun updateRoutine(
-        routineId: String,
-        body: app.mealsy.data.api.RoutineUpdateRequestDto,
-    ) = error("unused")
 }
 
 private fun sampleItem(fdcId: Long) =
