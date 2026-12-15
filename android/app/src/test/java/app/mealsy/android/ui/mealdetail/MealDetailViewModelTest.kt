@@ -1,26 +1,13 @@
 package app.mealsy.android.ui.mealdetail
 
 import androidx.lifecycle.SavedStateHandle
-import app.mealsy.data.api.AppMetaResponse
-import app.mealsy.data.api.CategoryStatDto
-import app.mealsy.data.api.CoachingFeedbackRequest
-import app.mealsy.data.api.DayTrendDto
-import app.mealsy.data.api.GoalRequest
+import app.mealsy.android.testutil.StubMealsyApi
 import app.mealsy.data.api.GoalsResponse
 import app.mealsy.data.api.ItemDto
 import app.mealsy.data.api.LogItemsRequest
 import app.mealsy.data.api.LogItemsResponse
-import app.mealsy.data.api.LogMyMealRequest
-import app.mealsy.data.api.LogTurnRequest
-import app.mealsy.data.api.LogTurnResponse
 import app.mealsy.data.api.MealLogDetailDto
-import app.mealsy.data.api.MealLogSummaryDto
-import app.mealsy.data.api.MealsyApi
 import app.mealsy.data.api.MyMealDetailDto
-import app.mealsy.data.api.QuotaResponse
-import app.mealsy.data.api.RegisterDeviceRequest
-import app.mealsy.data.api.SaveMealRequest
-import app.mealsy.data.api.SavedMealDto
 import app.mealsy.data.api.TodayResponse
 import app.mealsy.data.offline.PendingLogQueue
 import app.mealsy.data.repo.ChatRepository
@@ -49,7 +36,7 @@ import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 
-/** A [MealsyApi] fake implementing only what [MealDetailViewModel] and its repositories use. */
+/** A [app.mealsy.data.api.MealsyApi] fake implementing only what [MealDetailViewModel] and its repositories use. */
 private class FakeMealsyApi(
     var mealLogDetail: MealLogDetailDto? = null,
     var myMealDetail: MyMealDetailDto? = null,
@@ -69,13 +56,9 @@ private class FakeMealsyApi(
             kcal = 100.0, proteinG = 10.0, carbsG = 10.0, fatG = 5.0, fiberG = 2.0,
             message = "Logged",
         ),
-) : MealsyApi {
+) : StubMealsyApi() {
     val logItemsCalls = mutableListOf<LogItemsRequest>()
     val deleteMealLogCalls = mutableListOf<String>()
-
-    override suspend fun logTurn(body: LogTurnRequest): LogTurnResponse = notImplemented()
-
-    override suspend fun pending(id: String): LogTurnResponse = notImplemented()
 
     override suspend fun logItems(body: LogItemsRequest): LogItemsResponse {
         logItemsCalls += body
@@ -89,110 +72,13 @@ private class FakeMealsyApi(
             retrofit2.Response.error<Any>(404, "".toResponseBody(null)),
         )
 
-    override suspend fun createGoals(body: GoalRequest): GoalsResponse = notImplemented()
+    override suspend fun myMeal(id: String): MyMealDetailDto = myMealDetail ?: unstubbed("myMeal")
 
-    override suspend fun updateGoals(body: GoalRequest): GoalsResponse = notImplemented()
-
-    override suspend fun quota(): QuotaResponse = notImplemented()
-
-    override suspend fun registerDevice(body: RegisterDeviceRequest): Unit = notImplemented()
-
-    override suspend fun deleteDevice(token: String): Unit = notImplemented()
-
-    override suspend fun appMeta(): AppMetaResponse = notImplemented()
-
-    override suspend fun trends(days: Int): List<DayTrendDto> = notImplemented()
-
-    override suspend fun categories(days: Int): List<CategoryStatDto> = notImplemented()
-
-    override suspend fun myMeals(): List<SavedMealDto> = notImplemented()
-
-    override suspend fun myMeal(id: String): MyMealDetailDto = myMealDetail ?: notImplemented()
-
-    override suspend fun saveMeal(body: SaveMealRequest): SavedMealDto = notImplemented()
-
-    override suspend fun updateMyMeal(
-        id: String,
-        body: app.mealsy.data.api.UpdateMealRequest,
-    ): app.mealsy.data.api.MyMealDetailDto = notImplemented()
-
-    override suspend fun logMyMeal(
-        id: String,
-        body: LogMyMealRequest,
-    ): LogItemsResponse = notImplemented()
-
-    override suspend fun deleteMyMeal(id: String): Unit = notImplemented()
-
-    override suspend fun listMealLogs(
-        date: String?,
-        mealType: String?,
-    ): List<MealLogSummaryDto> = notImplemented()
-
-    override suspend fun mealLog(id: String): MealLogDetailDto = mealLogDetail ?: notImplemented()
+    override suspend fun mealLog(id: String): MealLogDetailDto = mealLogDetail ?: unstubbed("mealLog")
 
     override suspend fun deleteMealLog(id: String) {
         deleteMealLogCalls += id
     }
-
-    override suspend fun searchFoods(
-        q: String,
-        qtyG: Double,
-        limit: Int,
-    ): app.mealsy.data.api.FoodSearchResponseDto = notImplemented()
-
-    override suspend fun getFood(
-        fdcId: Long,
-        qtyG: Double,
-    ): app.mealsy.data.api.ItemDto = notImplemented()
-
-    override suspend fun deleteAccount(): Unit = notImplemented()
-
-    override suspend fun coachingFeedback(
-        id: String,
-        body: CoachingFeedbackRequest,
-    ): Unit = notImplemented()
-
-    override suspend fun habitPlan(date: String?): app.mealsy.data.api.DailyPlanViewDto = notImplemented()
-
-    override suspend fun habitsHeatmap(
-        days: Int,
-        weeks: Int?,
-        includeOnce: Boolean,
-    ): app.mealsy.data.api.HabitHeatmapResponseDto = notImplemented()
-
-    override suspend fun listHabits(includeArchived: Boolean): List<app.mealsy.data.api.HabitViewDto> = notImplemented()
-
-    override suspend fun createHabit(body: app.mealsy.data.api.HabitCreateRequestDto): app.mealsy.data.api.HabitViewDto = notImplemented()
-
-    override suspend fun updateHabit(
-        habitId: String,
-        body: app.mealsy.data.api.HabitUpdateRequestDto,
-    ): app.mealsy.data.api.HabitViewDto = notImplemented()
-
-    override suspend fun archiveHabit(habitId: String): Unit = notImplemented()
-
-    override suspend fun upsertHabitLog(
-        habitId: String,
-        logDate: String,
-        body: app.mealsy.data.api.HabitLogUpsertRequestDto,
-    ): app.mealsy.data.api.HabitLogViewDto = notImplemented()
-
-    override suspend fun deleteHabitLog(
-        habitId: String,
-        logDate: String,
-    ): Unit = notImplemented()
-
-    override suspend fun listRoutines(includeArchived: Boolean): List<app.mealsy.data.api.RoutineViewDto> = notImplemented()
-
-    override suspend fun createRoutine(body: app.mealsy.data.api.RoutineCreateRequestDto): app.mealsy.data.api.RoutineViewDto =
-        notImplemented()
-
-    override suspend fun updateRoutine(
-        routineId: String,
-        body: app.mealsy.data.api.RoutineUpdateRequestDto,
-    ): app.mealsy.data.api.RoutineViewDto = notImplemented()
-
-    private fun <T> notImplemented(): T = throw UnsupportedOperationException("not used by this test")
 }
 
 private class FakeConversationIdStore : ConversationIdStore {

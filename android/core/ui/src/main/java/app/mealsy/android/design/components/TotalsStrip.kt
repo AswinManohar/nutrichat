@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +39,7 @@ import app.mealsy.android.design.theme.MealsyType
  *   reduced opacity per the confirm-card spec rather than being hidden, so
  *   the grid stays visually balanced.
  */
+@Immutable
 data class TotalsStripEntry(val label: String, val value: String, val isZero: Boolean)
 
 /**

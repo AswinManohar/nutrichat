@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -39,7 +38,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -52,20 +50,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mealsy.android.R
 import app.mealsy.android.design.components.CircleIconButton
-import app.mealsy.android.design.components.Eyebrow
 import app.mealsy.android.design.components.HabitActionSheetContent
 import app.mealsy.android.design.components.HabitActionSheetLabels
-import app.mealsy.android.design.components.HabitCellState
-import app.mealsy.android.design.components.HabitConsistencyCard
 import app.mealsy.android.design.components.HabitHeatmapCell
-import app.mealsy.android.design.components.HabitPlanRow
-import app.mealsy.android.design.components.HabitPulseKind
-import app.mealsy.android.design.components.HabitPulseUi
 import app.mealsy.android.design.components.InkToast
 import app.mealsy.android.design.components.MealsyButton
 import app.mealsy.android.design.components.MealsyButtonStyle
-import app.mealsy.android.design.components.MealsyProgressBar
-import app.mealsy.android.design.components.PlanWeekStrip
+import app.mealsy.android.design.components.PlanWeekDay
 import app.mealsy.android.design.components.SegmentedControl
 import app.mealsy.android.design.icons.MealsyIcons
 import app.mealsy.android.design.mascot.Olli
@@ -73,19 +64,11 @@ import app.mealsy.android.design.mascot.OlliSize
 import app.mealsy.android.design.theme.MealsyShapes
 import app.mealsy.android.design.theme.MealsyTheme
 import app.mealsy.android.design.theme.MealsyType
-import app.mealsy.android.ui.common.ErrorState
-import app.mealsy.android.ui.common.LoadingState
-import app.mealsy.domain.DailyPlan
 import app.mealsy.domain.Habit
-import app.mealsy.domain.HabitCellStateDomain
-import app.mealsy.domain.HabitPulseKindDomain
 import kotlinx.coroutines.delay
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 private const val PLAN_TOAST_DURATION_MS = 2_600L
-private val SHORT_MONTH_DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+private val PLAN_TABS = listOf(PlanTab.Today, PlanTab.Habits)
 
 /**
  * The Plan tab screen (Variant A): segmented **Today** and **Habits** tabs,
@@ -137,6 +120,19 @@ fun PlanScreen(
     val habitOlliPrefillPattern = stringResource(R.string.plan_olli_prefill_habit)
     val fadingOlliPrefillPattern = stringResource(R.string.plan_olli_prefill_fading)
 
+    val onSelectDate = remember(viewModel) { { day: PlanWeekDay -> viewModel.selectDate(day.dateIso) } }
+    val onOpenPlanWithOlli = remember(onPlanWithOlli, defaultOlliPrefill) { { onPlanWithOlli(defaultOlliPrefill) } }
+    val onToggleHabit =
+        remember(viewModel) {
+            { habitId: String, completed: Boolean -> viewModel.toggleHabit(habitId, completed) }
+        }
+    val onAdjustWithOlli =
+        remember(onPlanWithOlli, fadingOlliPrefillPattern) {
+            { habit: Habit ->
+                onPlanWithOlli(String.format(fadingOlliPrefillPattern, habit.title, habit.scheduleLabel))
+            }
+        }
+
     Box(modifier = Modifier.fillMaxSize()) {
         PullToRefreshBox(
             isRefreshing = state.refreshing,
@@ -146,16 +142,14 @@ fun PlanScreen(
             PlanContent(
                 state = state,
                 onSelectTab = viewModel::selectTab,
-                onSelectDate = { day -> viewModel.selectDate(day.dateIso) },
-                onPlanWithOlli = { onPlanWithOlli(defaultOlliPrefill) },
+                onSelectDate = onSelectDate,
+                onPlanWithOlli = onOpenPlanWithOlli,
                 onAddHabit = viewModel::openCreateEditor,
-                onToggleHabit = { habitId, completed -> viewModel.toggleHabit(habitId, completed) },
+                onToggleHabit = onToggleHabit,
                 onOpenActionSheet = viewModel::openActionSheet,
                 onSelectHeatmapCell = viewModel::inspectCell,
                 onDismissInspectedCell = viewModel::dismissInspectedCell,
-                onAdjustWithOlli = { habit ->
-                    onPlanWithOlli(String.format(fadingOlliPrefillPattern, habit.title, habit.scheduleLabel))
-                },
+                onAdjustWithOlli = onAdjustWithOlli,
                 onPauseHabit = viewModel::pauseHabit,
                 onRetry = viewModel::retry,
                 modifier = Modifier.fillMaxSize(),
@@ -175,6 +169,36 @@ fun PlanScreen(
 
     state.actionSheetTarget?.let { target ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val closeLabel = stringResource(R.string.habit_sheet_close)
+        val markDoneLabel = stringResource(R.string.habit_sheet_mark_done)
+        val unmarkTodayLabel = stringResource(R.string.habit_sheet_unmark_today)
+        val changeTimeLabel = stringResource(R.string.habit_sheet_change_time)
+        val talkToOlliLabel = stringResource(R.string.habit_sheet_talk_to_olli)
+        val editHabitLabel = stringResource(R.string.habit_sheet_edit_habit)
+        val skipTodayLabel = stringResource(R.string.habit_sheet_skip_today)
+        val pauseOrRemoveLabel = stringResource(R.string.habit_sheet_pause_or_remove)
+        val sheetLabels =
+            remember(
+                closeLabel,
+                markDoneLabel,
+                unmarkTodayLabel,
+                changeTimeLabel,
+                talkToOlliLabel,
+                editHabitLabel,
+                skipTodayLabel,
+                pauseOrRemoveLabel,
+            ) {
+                HabitActionSheetLabels(
+                    closeContentDescription = closeLabel,
+                    markDoneLabel = markDoneLabel,
+                    unmarkTodayLabel = unmarkTodayLabel,
+                    changeTimeLabel = changeTimeLabel,
+                    talkToOlliLabel = talkToOlliLabel,
+                    editHabitLabel = editHabitLabel,
+                    skipTodayLabel = skipTodayLabel,
+                    pauseOrRemoveLabel = pauseOrRemoveLabel,
+                )
+            }
         ModalBottomSheet(
             onDismissRequest = viewModel::dismissActionSheet,
             sheetState = sheetState,
@@ -188,17 +212,7 @@ fun PlanScreen(
                 tone = habitCategoryTone(target.habit.category),
                 completedToday = target.completed,
                 timeLabel = target.habit.scheduledTimeHHmm(),
-                labels =
-                    HabitActionSheetLabels(
-                        closeContentDescription = stringResource(R.string.habit_sheet_close),
-                        markDoneLabel = stringResource(R.string.habit_sheet_mark_done),
-                        unmarkTodayLabel = stringResource(R.string.habit_sheet_unmark_today),
-                        changeTimeLabel = stringResource(R.string.habit_sheet_change_time),
-                        talkToOlliLabel = stringResource(R.string.habit_sheet_talk_to_olli),
-                        editHabitLabel = stringResource(R.string.habit_sheet_edit_habit),
-                        skipTodayLabel = stringResource(R.string.habit_sheet_skip_today),
-                        pauseOrRemoveLabel = stringResource(R.string.habit_sheet_pause_or_remove),
-                    ),
+                labels = sheetLabels,
                 onClose = viewModel::dismissActionSheet,
                 onToggleCompleted = viewModel::toggleFromActionSheet,
                 onChangeTime = { viewModel.openTimePicker(target.habit) },
@@ -243,7 +257,7 @@ fun PlanScreen(
 internal fun PlanContent(
     state: PlanUiState,
     onSelectTab: (PlanTab) -> Unit,
-    onSelectDate: (app.mealsy.android.design.components.PlanWeekDay) -> Unit,
+    onSelectDate: (PlanWeekDay) -> Unit,
     onPlanWithOlli: () -> Unit,
     onAddHabit: () -> Unit,
     onToggleHabit: (habitId: String, completed: Boolean) -> Unit,
@@ -259,6 +273,10 @@ internal fun PlanContent(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val todayTabLabel = stringResource(R.string.plan_tab_today)
     val habitsTabLabel = stringResource(R.string.plan_tab_habits)
+    val tabLabel =
+        remember(todayTabLabel, habitsTabLabel) {
+            { tab: PlanTab -> if (tab == PlanTab.Today) todayTabLabel else habitsTabLabel }
+        }
 
     LazyColumn(
         modifier = modifier.fillMaxSize().background(colors.canvas),
@@ -271,208 +289,46 @@ internal fun PlanContent(
             ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item(key = "header") {
+        item(key = "header", contentType = "header") {
             PlanHeader(
                 onPlanWithOlli = onPlanWithOlli,
                 onAddHabit = onAddHabit,
             )
         }
 
-        item(key = "segmented") {
+        item(key = "segmented", contentType = "segmented") {
             SegmentedControl(
-                options = listOf(PlanTab.Today, PlanTab.Habits),
+                options = PLAN_TABS,
                 selected = state.tab,
                 onSelect = onSelectTab,
-                label = { if (it == PlanTab.Today) todayTabLabel else habitsTabLabel },
+                label = tabLabel,
             )
         }
 
         when (state.tab) {
-            PlanTab.Today -> {
-                item(key = "week_strip") {
-                    val dayDescPattern = stringResource(R.string.plan_week_day_description)
-                    val todayDescPattern = stringResource(R.string.plan_week_today_description)
-                    PlanWeekStrip(
-                        days = state.weekDays,
-                        selectedDateIso = state.selectedDateIso,
-                        onSelectDay = onSelectDate,
-                        dayContentDescription = { day ->
-                            val pattern = if (day.isToday) todayDescPattern else dayDescPattern
-                            String.format(pattern, day.shortLabel, day.dayNumber)
-                        },
-                    )
-                }
+            PlanTab.Today ->
+                planTodaySection(
+                    state = state,
+                    onSelectDate = onSelectDate,
+                    onPlanWithOlli = onPlanWithOlli,
+                    onAddHabit = onAddHabit,
+                    onToggleHabit = onToggleHabit,
+                    onOpenActionSheet = onOpenActionSheet,
+                    onRetry = onRetry,
+                )
 
-                when {
-                    state.planLoading -> {
-                        item(key = "today_loading") {
-                            LoadingState(
-                                message = stringResource(R.string.plan_loading),
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                            )
-                        }
-                    }
-
-                    state.planError -> {
-                        item(key = "today_error") {
-                            ErrorState(
-                                message = stringResource(R.string.plan_error_load),
-                                onRetry = onRetry,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                            )
-                        }
-                    }
-
-                    state.plan == null || state.plan.items.isEmpty() -> {
-                        item(key = "today_empty") {
-                            PlanEmptyState(
-                                title = stringResource(R.string.plan_empty_today_title),
-                                body = stringResource(R.string.plan_empty_today_body),
-                                onPlanWithOlli = onPlanWithOlli,
-                                onAddHabit = onAddHabit,
-                            )
-                        }
-                    }
-
-                    else -> {
-                        item(key = "today_rhythm_hero") {
-                            TodayRhythmHeroCard(
-                                plan = state.plan,
-                                isToday = state.isSelectedToday,
-                            )
-                        }
-
-                        items(
-                            items = state.plan.items,
-                            key = { item -> "plan_${item.habit.id}" },
-                        ) { item ->
-                            val scheduleSubtitle =
-                                if (item.isSkipped) {
-                                    stringResource(R.string.plan_row_skipped_prefix, item.habit.scheduleLabel)
-                                } else {
-                                    item.habit.scheduleLabel
-                                }
-                            val toggleDesc =
-                                if (item.isDone) {
-                                    stringResource(R.string.plan_row_unmark_done, item.habit.title)
-                                } else {
-                                    stringResource(R.string.plan_row_mark_done, item.habit.title)
-                                }
-                            HabitPlanRow(
-                                title = item.habit.title,
-                                scheduleLabel = scheduleSubtitle,
-                                icon = habitCategoryIcon(item.habit.category),
-                                tone = habitCategoryTone(item.habit.category),
-                                completed = item.isDone,
-                                onToggleCompleted = { onToggleHabit(item.habit.id, item.isDone) },
-                                onClick = { onOpenActionSheet(item.habit) },
-                                toggleContentDescription = toggleDesc,
-                                onClickLabel = stringResource(R.string.plan_row_open_actions, item.habit.title),
-                            )
-                        }
-                    }
-                }
-            }
-
-            PlanTab.Habits -> {
-                when {
-                    state.heatmapsLoading -> {
-                        item(key = "habits_loading") {
-                            LoadingState(
-                                message = stringResource(R.string.plan_loading),
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                            )
-                        }
-                    }
-
-                    state.heatmapsError -> {
-                        item(key = "habits_error") {
-                            ErrorState(
-                                message = stringResource(R.string.plan_error_load),
-                                onRetry = onRetry,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                            )
-                        }
-                    }
-
-                    state.heatmaps.isNullOrEmpty() -> {
-                        item(key = "habits_empty") {
-                            PlanEmptyState(
-                                title = stringResource(R.string.plan_empty_habits_title),
-                                body = stringResource(R.string.plan_empty_habits_body),
-                                onPlanWithOlli = onPlanWithOlli,
-                                onAddHabit = onAddHabit,
-                            )
-                        }
-                    }
-
-                    else -> {
-                        state.inspectedCell?.let { inspected ->
-                            item(key = "inspected_cell_banner") {
-                                InspectedCellBanner(
-                                    inspected = inspected,
-                                    onDismiss = onDismissInspectedCell,
-                                )
-                            }
-                        }
-
-                        items(
-                            items = state.heatmaps,
-                            key = { heatmap -> "heatmap_${heatmap.habit.id}" },
-                        ) { heatmap ->
-                            val uiCells =
-                                remember(heatmap.cells) {
-                                    heatmap.cells.takeLast(42).map { cell ->
-                                        HabitHeatmapCell(
-                                            dateIso = cell.date,
-                                            label = formatShortMonthDay(cell.date),
-                                            state = cell.state.toUiCellState(),
-                                        )
-                                    }
-                                }
-                            val startCaption = uiCells.firstOrNull()?.label.orEmpty()
-                            val endLabel = uiCells.lastOrNull()?.label.orEmpty()
-                            val endCaption =
-                                if (uiCells.isNotEmpty()) {
-                                    stringResource(R.string.plan_heatmap_end_caption, uiCells.size, endLabel)
-                                } else {
-                                    ""
-                                }
-                            val pulseUi =
-                                HabitPulseUi(
-                                    kind = heatmap.pulse.kind.toUiPulseKind(),
-                                    message = heatmap.pulse.message,
-                                )
-                            HabitConsistencyCard(
-                                title = heatmap.habit.title,
-                                rhythmLabel = heatmap.rhythmLabel,
-                                frequencyLabel = heatmap.habit.frequencyChipLabel(),
-                                icon = habitCategoryIcon(heatmap.habit.category),
-                                tone = habitCategoryTone(heatmap.habit.category),
-                                cells = uiCells,
-                                startCaption = startCaption,
-                                endCaption = endCaption,
-                                gridContentDescription =
-                                    stringResource(
-                                        R.string.plan_heatmap_a11y,
-                                        heatmap.habit.title,
-                                        heatmap.rhythmLabel,
-                                        uiCells.size,
-                                    ),
-                                pulse = pulseUi,
-                                onHeaderClick = { onOpenActionSheet(heatmap.habit) },
-                                headerClickLabel =
-                                    stringResource(R.string.plan_heatmap_card_open_actions, heatmap.habit.title),
-                                onSelectCell = { cell -> onSelectHeatmapCell(heatmap.habit.title, cell) },
-                                adjustWithOlliLabel = stringResource(R.string.plan_heatmap_adjust_with_olli),
-                                onAdjustWithOlli = { onAdjustWithOlli(heatmap.habit) },
-                                pauseHabitLabel = stringResource(R.string.plan_heatmap_pause_habit),
-                                onPauseHabit = { onPauseHabit(heatmap.habit.id) },
-                            )
-                        }
-                    }
-                }
-            }
+            PlanTab.Habits ->
+                planHabitsSection(
+                    state = state,
+                    onPlanWithOlli = onPlanWithOlli,
+                    onAddHabit = onAddHabit,
+                    onOpenActionSheet = onOpenActionSheet,
+                    onSelectHeatmapCell = onSelectHeatmapCell,
+                    onDismissInspectedCell = onDismissInspectedCell,
+                    onAdjustWithOlli = onAdjustWithOlli,
+                    onPauseHabit = onPauseHabit,
+                    onRetry = onRetry,
+                )
         }
     }
 }
@@ -543,120 +399,8 @@ private fun PlanHeader(
     }
 }
 
-/**
- * The screen's single olive hero status card on the **Today** tab: warm rhythm
- * summary and a flat [MealsyProgressBar] (`olive` fill on `oliveTrack`).
- */
 @Composable
-private fun TodayRhythmHeroCard(
-    plan: DailyPlan,
-    isToday: Boolean,
-) {
-    val colors = MealsyTheme.colors
-    val completed = plan.completedCount.coerceAtLeast(0)
-    val total = plan.totalCount.coerceAtLeast(plan.items.size)
-    val fraction = if (total > 0) completed.toFloat() / total.toFloat() else 0f
-    val headlineRes =
-        when {
-            total > 0 && completed >= total -> R.string.plan_rhythm_copy_complete
-            completed > 0 -> R.string.plan_rhythm_copy_progress
-            else -> R.string.plan_rhythm_copy_start
-        }
-    val animate = !LocalInspectionMode.current
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MealsyShapes.card,
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.divider),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Eyebrow(
-                    text =
-                        stringResource(
-                            if (isToday) R.string.plan_rhythm_eyebrow else R.string.plan_rhythm_day_eyebrow,
-                        ),
-                )
-                Text(
-                    text = stringResource(R.string.plan_rhythm_count, completed, total),
-                    style = MealsyType.label,
-                    color = colors.muted,
-                )
-            }
-            Text(
-                text = stringResource(headlineRes),
-                style = MealsyType.button,
-                color = colors.ink,
-            )
-            MealsyProgressBar(
-                progress = fraction,
-                animate = animate,
-                contentDescription = stringResource(R.string.plan_rhythm_progress_description, completed, total),
-            )
-        }
-    }
-}
-
-@Composable
-private fun InspectedCellBanner(
-    inspected: InspectedHeatmapCell,
-    onDismiss: () -> Unit,
-) {
-    val colors = MealsyTheme.colors
-    val stateLabel =
-        stringResource(
-            when (inspected.cell.state) {
-                HabitCellState.Done -> R.string.plan_heatmap_cell_done
-                HabitCellState.Missed -> R.string.plan_heatmap_cell_missed
-                HabitCellState.Rest -> R.string.plan_heatmap_cell_rest
-                HabitCellState.Future -> R.string.plan_heatmap_cell_future
-            },
-        )
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MealsyShapes.card,
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.divider),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text =
-                    stringResource(
-                        R.string.plan_heatmap_inspector_line,
-                        inspected.habitTitle,
-                        inspected.cell.label,
-                        stateLabel,
-                    ),
-                style = MealsyType.label,
-                color = colors.ink,
-                modifier = Modifier.weight(1f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            CircleIconButton(
-                icon = MealsyIcons.Close,
-                contentDescription = stringResource(R.string.plan_heatmap_inspector_dismiss),
-                onClick = onDismiss,
-                size = 28.dp,
-            )
-        }
-    }
-}
-
-@Composable
-private fun PlanEmptyState(
+internal fun PlanEmptyState(
     title: String,
     body: String,
     onPlanWithOlli: () -> Unit,
@@ -698,25 +442,6 @@ private fun PlanEmptyState(
         )
     }
 }
-
-internal fun formatShortMonthDay(dateIso: String): String =
-    runCatching { LocalDate.parse(dateIso).format(SHORT_MONTH_DAY_FORMATTER) }.getOrDefault(dateIso)
-
-private fun HabitCellStateDomain.toUiCellState(): HabitCellState =
-    when (this) {
-        HabitCellStateDomain.Done -> HabitCellState.Done
-        HabitCellStateDomain.Missed -> HabitCellState.Missed
-        HabitCellStateDomain.Rest -> HabitCellState.Rest
-        HabitCellStateDomain.Future -> HabitCellState.Future
-    }
-
-private fun HabitPulseKindDomain.toUiPulseKind(): HabitPulseKind =
-    when (this) {
-        HabitPulseKindDomain.Steady -> HabitPulseKind.Steady
-        HabitPulseKindDomain.Building -> HabitPulseKind.Building
-        HabitPulseKindDomain.Fading -> HabitPulseKind.Fading
-        HabitPulseKindDomain.New -> HabitPulseKind.New
-    }
 
 private fun planToastLabelRes(toast: PlanToast): Int =
     when (toast) {

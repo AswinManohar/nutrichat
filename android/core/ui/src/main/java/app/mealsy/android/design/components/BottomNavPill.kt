@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +54,7 @@ import app.mealsy.android.design.theme.mealsyTween
  * @param route An opaque route identifier. `:core:ui` has no Navigation
  *   dependency, so this is just a string the caller interprets.
  */
+@Immutable
 data class MealsyNavItem(
     val icon: ImageVector,
     val label: String,
@@ -124,9 +126,11 @@ fun BottomNavPill(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (fab != null) {
-                    val half = (items.size + 1) / 2
-                    val left = items.take(half)
-                    val right = items.drop(half)
+                    val (left, right) =
+                        remember(items) {
+                            val half = (items.size + 1) / 2
+                            items.take(half) to items.drop(half)
+                        }
                     NavHalf(
                         items = left,
                         selectedRoute = selectedRoute,

@@ -5,26 +5,15 @@ import app.mealsy.android.push.FcmTokenProvider
 import app.mealsy.android.push.NotificationPermissionChecker
 import app.mealsy.android.push.NotificationPermissionState
 import app.mealsy.android.push.PushRegistrar
+import app.mealsy.android.testutil.StubMealsyApi
 import app.mealsy.android.ui.onboarding.DEFAULT_FIBER_GOAL
 import app.mealsy.android.ui.onboarding.DEFAULT_KCAL_GOAL
 import app.mealsy.android.ui.onboarding.DEFAULT_PROTEIN_GOAL
 import app.mealsy.android.ui.onboarding.OnboardingGoal
 import app.mealsy.data.api.AppMetaResponse
-import app.mealsy.data.api.CoachingFeedbackRequest
 import app.mealsy.data.api.GoalRequest
 import app.mealsy.data.api.GoalsResponse
-import app.mealsy.data.api.LogItemsRequest
-import app.mealsy.data.api.LogItemsResponse
-import app.mealsy.data.api.LogMyMealRequest
-import app.mealsy.data.api.LogTurnRequest
-import app.mealsy.data.api.LogTurnResponse
-import app.mealsy.data.api.MealLogDetailDto
-import app.mealsy.data.api.MealLogSummaryDto
-import app.mealsy.data.api.MealsyApi
-import app.mealsy.data.api.QuotaResponse
 import app.mealsy.data.api.RegisterDeviceRequest
-import app.mealsy.data.api.SaveMealRequest
-import app.mealsy.data.api.TodayResponse
 import app.mealsy.data.auth.AuthGateway
 import app.mealsy.data.auth.ProfileMetadata
 import app.mealsy.data.auth.SessionManager
@@ -107,13 +96,13 @@ private class FakeProfileStore(initial: Profile = Profile()) : ProfileStore {
 }
 
 /**
- * [MealsyApi] faked directly, same convention as `OnboardingViewModelTest` —
+ * [app.mealsy.data.api.MealsyApi] faked directly, same convention as `OnboardingViewModelTest` —
  * no MockWebServer/HTTP layer under test here.
  */
 private class FakeMealsyApi(
     private val onGoals: (suspend () -> GoalsResponse)? = null,
     private var onDeleteAccount: (suspend () -> Unit)? = null,
-) : MealsyApi {
+) : StubMealsyApi() {
     /** Swaps the delete behavior mid-test, e.g. to simulate a retry that now succeeds. */
     fun setOnDeleteAccount(block: (suspend () -> Unit)?) {
         onDeleteAccount = block
@@ -122,17 +111,7 @@ private class FakeMealsyApi(
     var deleteAccountCallCount = 0
         private set
 
-    override suspend fun logTurn(body: LogTurnRequest): LogTurnResponse = error("not used")
-
-    override suspend fun pending(id: String): LogTurnResponse = error("not used")
-
-    override suspend fun logItems(body: LogItemsRequest): LogItemsResponse = error("not used")
-
-    override suspend fun today(): TodayResponse = error("not used")
-
     override suspend fun goals(): GoalsResponse = onGoals?.invoke() ?: error("onGoals not configured for this test")
-
-    override suspend fun createGoals(body: GoalRequest): GoalsResponse = error("not used")
 
     val updateGoalsCalls = mutableListOf<GoalRequest>()
 
@@ -147,104 +126,16 @@ private class FakeMealsyApi(
         )
     }
 
-    override suspend fun quota(): QuotaResponse = error("not used")
-
     override suspend fun registerDevice(body: RegisterDeviceRequest) = Unit
 
     override suspend fun deleteDevice(token: String) = Unit
 
     override suspend fun appMeta(): AppMetaResponse = AppMetaResponse(minSupportedVersionCode = 1, latestVersionCode = 1)
 
-    override suspend fun trends(days: Int) = error("not used")
-
-    override suspend fun categories(days: Int) = error("not used")
-
-    override suspend fun myMeals() = error("not used")
-
-    override suspend fun myMeal(id: String) = error("not used")
-
-    override suspend fun saveMeal(body: SaveMealRequest) = error("not used")
-
-    override suspend fun updateMyMeal(
-        id: String,
-        body: app.mealsy.data.api.UpdateMealRequest,
-    ): app.mealsy.data.api.MyMealDetailDto = error("not used")
-
-    override suspend fun logMyMeal(
-        id: String,
-        body: LogMyMealRequest,
-    ) = error("not used")
-
-    override suspend fun deleteMyMeal(id: String) = error("not used")
-
-    override suspend fun listMealLogs(
-        date: String?,
-        mealType: String?,
-    ): List<MealLogSummaryDto> = error("not used")
-
-    override suspend fun mealLog(id: String): MealLogDetailDto = error("not used")
-
-    override suspend fun deleteMealLog(id: String) = error("not used")
-
-    override suspend fun searchFoods(
-        q: String,
-        qtyG: Double,
-        limit: Int,
-    ) = error("not used")
-
-    override suspend fun getFood(
-        fdcId: Long,
-        qtyG: Double,
-    ) = error("not used")
-
     override suspend fun deleteAccount() {
         deleteAccountCallCount++
         onDeleteAccount?.invoke() ?: Unit
     }
-
-    override suspend fun coachingFeedback(
-        id: String,
-        body: CoachingFeedbackRequest,
-    ) = error("not used")
-
-    override suspend fun habitPlan(date: String?) = error("not used")
-
-    override suspend fun habitsHeatmap(
-        days: Int,
-        weeks: Int?,
-        includeOnce: Boolean,
-    ) = error("not used")
-
-    override suspend fun listHabits(includeArchived: Boolean) = error("not used")
-
-    override suspend fun createHabit(body: app.mealsy.data.api.HabitCreateRequestDto) = error("not used")
-
-    override suspend fun updateHabit(
-        habitId: String,
-        body: app.mealsy.data.api.HabitUpdateRequestDto,
-    ) = error("not used")
-
-    override suspend fun archiveHabit(habitId: String) = error("not used")
-
-    override suspend fun upsertHabitLog(
-        habitId: String,
-        logDate: String,
-        body: app.mealsy.data.api.HabitLogUpsertRequestDto,
-    ) = error("not used")
-
-    override suspend fun deleteHabitLog(
-        habitId: String,
-        logDate: String,
-    ) = error("not used")
-
-    override suspend fun listRoutines(includeArchived: Boolean) = error("not used")
-
-    override suspend fun createRoutine(body: app.mealsy.data.api.RoutineCreateRequestDto) = error("not used")
-
-    override suspend fun updateRoutine(
-        routineId: String,
-        body: app.mealsy.data.api.RoutineUpdateRequestDto,
-    ) = error("not used")
 }
 
 private fun echoGoals() =

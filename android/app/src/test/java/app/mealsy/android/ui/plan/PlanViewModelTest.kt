@@ -1,16 +1,10 @@
 package app.mealsy.android.ui.plan
 
 import app.cash.turbine.test
+import app.mealsy.android.testutil.StubMealsyApi
 import app.mealsy.data.api.ApiModule
-import app.mealsy.data.api.AppMetaResponse
-import app.mealsy.data.api.CategoryStatDto
-import app.mealsy.data.api.CoachingFeedbackRequest
 import app.mealsy.data.api.DailyPlanItemDto
 import app.mealsy.data.api.DailyPlanViewDto
-import app.mealsy.data.api.DayTrendDto
-import app.mealsy.data.api.FoodSearchResponseDto
-import app.mealsy.data.api.GoalRequest
-import app.mealsy.data.api.GoalsResponse
 import app.mealsy.data.api.HabitCreateRequestDto
 import app.mealsy.data.api.HabitHeatmapResponseDto
 import app.mealsy.data.api.HabitHeatmapViewDto
@@ -20,25 +14,7 @@ import app.mealsy.data.api.HabitPulseDto
 import app.mealsy.data.api.HabitUpdateRequestDto
 import app.mealsy.data.api.HabitViewDto
 import app.mealsy.data.api.HeatmapCellDto
-import app.mealsy.data.api.ItemDto
-import app.mealsy.data.api.LogItemsRequest
-import app.mealsy.data.api.LogItemsResponse
-import app.mealsy.data.api.LogMyMealRequest
-import app.mealsy.data.api.LogTurnRequest
-import app.mealsy.data.api.LogTurnResponse
-import app.mealsy.data.api.MealLogDetailDto
-import app.mealsy.data.api.MealLogSummaryDto
-import app.mealsy.data.api.MealsyApi
-import app.mealsy.data.api.MyMealDetailDto
-import app.mealsy.data.api.QuotaResponse
-import app.mealsy.data.api.RegisterDeviceRequest
-import app.mealsy.data.api.RoutineCreateRequestDto
-import app.mealsy.data.api.RoutineUpdateRequestDto
 import app.mealsy.data.api.RoutineViewDto
-import app.mealsy.data.api.SaveMealRequest
-import app.mealsy.data.api.SavedMealDto
-import app.mealsy.data.api.TodayResponse
-import app.mealsy.data.api.UpdateMealRequest
 import app.mealsy.data.local.HabitCacheStore
 import app.mealsy.data.repo.HabitsRepository
 import app.mealsy.domain.HabitCategory
@@ -85,7 +61,7 @@ private class FakeHabitCacheStore : HabitCacheStore {
     }
 }
 
-private class FakeHabitsMealsyApi : MealsyApi {
+private class FakeHabitsMealsyApi : StubMealsyApi() {
     var planHandler: suspend (String?) -> DailyPlanViewDto = { date ->
         DailyPlanViewDto(
             date = date ?: "2026-12-14",
@@ -210,86 +186,6 @@ private class FakeHabitsMealsyApi : MealsyApi {
     }
 
     override suspend fun listRoutines(includeArchived: Boolean): List<RoutineViewDto> = emptyList()
-
-    override suspend fun createRoutine(body: RoutineCreateRequestDto): RoutineViewDto = notUsed()
-
-    override suspend fun updateRoutine(
-        routineId: String,
-        body: RoutineUpdateRequestDto,
-    ): RoutineViewDto = notUsed()
-
-    override suspend fun logTurn(body: LogTurnRequest): LogTurnResponse = notUsed()
-
-    override suspend fun pending(id: String): LogTurnResponse = notUsed()
-
-    override suspend fun logItems(body: LogItemsRequest): LogItemsResponse = notUsed()
-
-    override suspend fun searchFoods(
-        q: String,
-        qtyG: Double,
-        limit: Int,
-    ): FoodSearchResponseDto = notUsed()
-
-    override suspend fun getFood(
-        fdcId: Long,
-        qtyG: Double,
-    ): ItemDto = notUsed()
-
-    override suspend fun today(): TodayResponse = notUsed()
-
-    override suspend fun goals(): GoalsResponse = notUsed()
-
-    override suspend fun createGoals(body: GoalRequest): GoalsResponse = notUsed()
-
-    override suspend fun updateGoals(body: GoalRequest): GoalsResponse = notUsed()
-
-    override suspend fun quota(): QuotaResponse = notUsed()
-
-    override suspend fun registerDevice(body: RegisterDeviceRequest): Unit = notUsed()
-
-    override suspend fun deleteDevice(token: String): Unit = notUsed()
-
-    override suspend fun appMeta(): AppMetaResponse = notUsed()
-
-    override suspend fun trends(days: Int): List<DayTrendDto> = notUsed()
-
-    override suspend fun categories(days: Int): List<CategoryStatDto> = notUsed()
-
-    override suspend fun myMeals(): List<SavedMealDto> = notUsed()
-
-    override suspend fun myMeal(id: String): MyMealDetailDto = notUsed()
-
-    override suspend fun saveMeal(body: SaveMealRequest): SavedMealDto = notUsed()
-
-    override suspend fun updateMyMeal(
-        id: String,
-        body: UpdateMealRequest,
-    ): MyMealDetailDto = notUsed()
-
-    override suspend fun logMyMeal(
-        id: String,
-        body: LogMyMealRequest,
-    ): LogItemsResponse = notUsed()
-
-    override suspend fun deleteMyMeal(id: String): Unit = notUsed()
-
-    override suspend fun listMealLogs(
-        date: String?,
-        mealType: String?,
-    ): List<MealLogSummaryDto> = notUsed()
-
-    override suspend fun mealLog(id: String): MealLogDetailDto = notUsed()
-
-    override suspend fun deleteMealLog(id: String): Unit = notUsed()
-
-    override suspend fun deleteAccount(): Unit = notUsed()
-
-    override suspend fun coachingFeedback(
-        id: String,
-        body: CoachingFeedbackRequest,
-    ): Unit = notUsed()
-
-    private fun <T> notUsed(): T = error("not used in PlanViewModelTest")
 
     companion object {
         val waterHabitDto =

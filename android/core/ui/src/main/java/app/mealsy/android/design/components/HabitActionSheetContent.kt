@@ -39,6 +39,8 @@ import app.mealsy.android.design.theme.MealsyShapes
 import app.mealsy.android.design.theme.MealsyTheme
 import app.mealsy.android.design.theme.MealsyType
 
+private val ActionSheetRowLabelStyle = MealsyType.body.copy(fontWeight = FontWeight.Medium)
+
 /**
  * Caller-supplied localized copy for [HabitActionSheetContent].
  *
@@ -297,7 +299,7 @@ private fun ActionSheetRow(
         )
         Text(
             text = label,
-            style = MealsyType.body.copy(fontWeight = FontWeight.Medium),
+            style = ActionSheetRowLabelStyle,
             color = labelColor,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

@@ -21,6 +21,8 @@ import app.mealsy.android.design.theme.MealsyShapes
 import app.mealsy.android.design.theme.MealsyTheme
 import app.mealsy.android.design.theme.MealsyType
 
+private val RoutineItemTitleStyle = MealsyType.body.copy(fontWeight = FontWeight.Medium)
+
 /**
  * One saved habit or plan entry summarized inside [RoutineSummaryCard].
  *
@@ -88,7 +90,7 @@ fun RoutineSummaryCard(
                     ) {
                         Text(
                             text = item.title,
-                            style = MealsyType.body.copy(fontWeight = FontWeight.Medium),
+                            style = RoutineItemTitleStyle,
                             color = colors.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

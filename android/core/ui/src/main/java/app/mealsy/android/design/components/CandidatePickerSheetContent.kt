@@ -17,6 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +48,7 @@ import kotlin.math.roundToInt
  * A separate type from any DTO/domain shape so `:core:ui` doesn't depend on
  * `:core:data` — the host maps its own types onto this.
  */
+@Immutable
 data class PickerRow(
     val fdcId: Long,
     val name: String,
@@ -56,12 +58,14 @@ data class PickerRow(
 )
 
 /** The picker's search-results section state (`:core:ui`'s own copy — see [PickerRow]). */
+@Immutable
 sealed interface PickerResultsState {
     /** Fewer than 2 trimmed characters typed, or the field hasn't been used yet. */
     data object Idle : PickerResultsState
 
     data object Loading : PickerResultsState
 
+    @Immutable
     data class Loaded(val rows: List<PickerRow>) : PickerResultsState
 
     data object Empty : PickerResultsState
