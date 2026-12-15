@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Sequence
 from typing import Annotated
 
@@ -22,6 +23,8 @@ from backend.agent.tools.meals import (
 from backend.agent.tools.saved_meals import find_saved_meal, saved_meal_to_results
 from backend.agent.tools.usda import usda_lookup_batch
 from backend.config import get_tunables
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # State
@@ -253,6 +256,7 @@ async def extract_node(state: AgentState) -> dict:
         # Filter out any entity the LLM returned with qty_g <= 0 (can't be logged)
         valid = [e for e in result.entities if e.qty_g > 0]
     except Exception:
+        logger.exception("extract_entities failed in extract_node")
         valid = []
     return {
         "entities": [e.model_dump() for e in valid],

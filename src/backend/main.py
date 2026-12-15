@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from backend.agent.system_one import warm_up, warn_if_unconfigured
+from backend.agent.system_one import close_client, warm_up, warn_if_unconfigured
 from backend.api import (
     account,
     billing,
@@ -27,7 +27,9 @@ from backend.api import (
     quota,
     telegram_link,
 )
+from backend.db import redis_client
 from backend.db.checkpointer import pooled_checkpointer
+from backend.db.session import dispose_engine
 from backend.observability import configure_observability
 from backend.ratelimit import RateLimitMiddleware
 
@@ -36,10 +38,26 @@ from backend.ratelimit import RateLimitMiddleware
 async def lifespan(app_instance: FastAPI):
     warn_if_unconfigured()
     # Background: never delays startup; the reference keeps it from being GC'd.
-    app_instance.state.glide_warm_up = asyncio.create_task(warm_up())
-    async with pooled_checkpointer() as checkpointer:
-        app_instance.state.checkpointer = checkpointer
-        yield
+    warm_up_task = asyncio.create_task(warm_up())
+    app_instance.state.glide_warm_up = warm_up_task
+    try:
+        async with pooled_checkpointer() as checkpointer:
+            app_instance.state.checkpointer = checkpointer
+            yield
+    finally:
+        if not warm_up_task.done():
+            warm_up_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await warm_up_task
+        try:
+            await dispose_engine()
+        except KeyError:
+            pass
+        pool = redis_client._redis_pool
+        if pool is not None:
+            redis_client._redis_pool = None
+            await pool.aclose()
+        await close_client()
 
 
 app = FastAPI(title="Mealsy", version="0.1.0", lifespan=lifespan)

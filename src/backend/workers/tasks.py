@@ -4,7 +4,7 @@ import asyncio
 import os
 from collections.abc import Coroutine
 from datetime import date, timedelta
-from typing import Any, TypeVar
+from typing import Any
 
 from celery import Celery
 from celery.schedules import crontab
@@ -100,10 +100,7 @@ _STAPLES_WINDOW_DAYS = _TUNABLES.memory.staples_window_days
 _MEAL_TYPES = ("breakfast", "lunch", "dinner")
 
 
-_T = TypeVar("_T")
-
-
-def _run(coro: Coroutine[Any, Any, _T]) -> _T:
+def _run[T](coro: Coroutine[Any, Any, T]) -> T:
     """Run an async task body in its own loop, then dispose the DB engine.
 
     Each Celery task gets a fresh event loop via asyncio.run(); the cached
@@ -111,7 +108,7 @@ def _run(coro: Coroutine[Any, Any, _T]) -> _T:
     or the next task's loop fails with "Future attached to a different loop".
     """
 
-    async def _wrapped() -> _T:
+    async def _wrapped() -> T:
         try:
             return await coro
         finally:
@@ -191,11 +188,11 @@ async def _extract_and_store_facts(
     if not extracted.facts:
         return
 
+    embeddings = await asyncio.gather(*(embed_text(fact) for fact in extracted.facts))
+
     session_factory = get_session()
     async with session_factory() as session:
-        for fact in extracted.facts:
-            embedding = await embed_text(fact)
-
+        for fact, embedding in zip(extracted.facts, embeddings, strict=True):
             stmt = (
                 select(
                     UserMemory.id,

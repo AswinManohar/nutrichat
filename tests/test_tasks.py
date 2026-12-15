@@ -90,3 +90,46 @@ async def test_send_daily_summary_telegram_sends_and_marks_sent():
     stmt = str(update_call[0][0])
     assert "telegram_sent_at" in stmt
     session.commit.assert_awaited()
+
+
+async def test_extract_and_store_facts_embeds_before_opening_db_session():
+    from backend.workers.tasks import _extract_and_store_facts, _ExtractedFacts
+
+    events: list[str] = []
+
+    async def fake_embed(text: str) -> list[float]:
+        events.append(f"embed:{text}")
+        return [0.1] * 768
+
+    session = MagicMock()
+    no_match = MagicMock()
+    no_match.first.return_value = None
+    session.execute = AsyncMock(return_value=no_match)
+    session.commit = AsyncMock()
+    session.add = MagicMock()
+
+    async def _enter():
+        events.append("db_open")
+        return session
+
+    session.__aenter__ = AsyncMock(side_effect=_enter)
+    session.__aexit__ = AsyncMock(return_value=False)
+    factory = MagicMock(return_value=session)
+
+    parser_mock = MagicMock()
+    parser_mock.ainvoke = AsyncMock(
+        return_value=_ExtractedFacts(facts=["prefers oat milk", "avoids peanuts"])
+    )
+
+    with (
+        patch("backend.workers.tasks.profile_active", return_value=False),
+        patch("backend.workers.tasks._fact_extraction_llm", parser_mock),
+        patch("backend.workers.tasks.embed_text", side_effect=fake_embed),
+        patch("backend.workers.tasks.get_session", return_value=factory),
+    ):
+        await _extract_and_store_facts("user-1", "no peanuts, oat milk only", "Noted.")
+
+    assert events.index("db_open") == 2
+    assert set(events[:2]) == {"embed:prefers oat milk", "embed:avoids peanuts"}
+    assert session.add.call_count == 2
+    session.commit.assert_awaited_once()

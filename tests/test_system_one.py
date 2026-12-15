@@ -308,5 +308,76 @@ async def test_client_sends_the_key_and_keeps_idle_connections(monkeypatch):
     assert captured["timeout"] == 0.8
     assert client.headers["X-API-Key"] == "test-key"
     assert str(client.base_url).rstrip("/") == "https://api.fastino.ai"
-    await client.aclose()
+    await system_one.close_client()
+    assert system_one._client is None
+
+
+async def test_close_client_is_idempotent_when_uninitialized(monkeypatch):
     monkeypatch.setattr(system_one, "_client", None)
+    await system_one.close_client()
+    assert system_one._client is None
+
+
+async def test_lifespan_closes_resources_and_cancels_warm_up(monkeypatch):
+    from contextlib import asynccontextmanager
+    from unittest.mock import MagicMock
+
+    from backend import main
+    from backend.db import redis_client
+
+    warm_up_started = asyncio.Event()
+    warm_up_cancelled = False
+
+    async def slow_warm_up() -> None:
+        nonlocal warm_up_cancelled
+        warm_up_started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            warm_up_cancelled = True
+            raise
+
+    @asynccontextmanager
+    async def fake_checkpointer():
+        yield MagicMock()
+
+    fake_pool = MagicMock()
+    fake_pool.aclose = AsyncMock()
+    dispose_mock = AsyncMock()
+    close_client_mock = AsyncMock()
+
+    monkeypatch.setattr(main, "warm_up", slow_warm_up)
+    monkeypatch.setattr(main, "pooled_checkpointer", fake_checkpointer)
+    monkeypatch.setattr(main, "dispose_engine", dispose_mock)
+    monkeypatch.setattr(main, "close_client", close_client_mock)
+    monkeypatch.setattr(redis_client, "_redis_pool", fake_pool)
+
+    app_stub = MagicMock()
+    async with main.lifespan(app_stub):
+        await warm_up_started.wait()
+
+    assert warm_up_cancelled is True
+    dispose_mock.assert_awaited_once()
+    fake_pool.aclose.assert_awaited_once()
+    assert redis_client._redis_pool is None
+    close_client_mock.assert_awaited_once()
+
+
+async def test_extract_node_logs_exception_on_failure(caplog):
+    from langchain_core.messages import HumanMessage
+
+    from backend.agent.graph import extract_node
+
+    state = {"messages": [HumanMessage(content="2 eggs")]}
+    with (
+        patch(
+            "backend.agent.graph.extract_entities",
+            side_effect=RuntimeError("429 quota exceeded"),
+        ),
+        caplog.at_level(logging.ERROR, logger="backend.agent.graph"),
+    ):
+        result = await extract_node(state)  # type: ignore[arg-type]
+
+    assert result == {"entities": [], "pre_decompose_entities": []}
+    assert "extract_entities failed in extract_node" in caplog.text
+    assert "429 quota exceeded" in caplog.text

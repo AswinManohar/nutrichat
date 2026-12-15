@@ -565,7 +565,12 @@ def _use_local() -> bool:
     return False
 
 
-async def _fetch_one(session: aiohttp.ClientSession | None, entity) -> USDAResult:
+async def _fetch_one(
+    session: aiohttp.ClientSession | None,
+    entity,
+    *,
+    use_local: bool | None = None,
+) -> USDAResult:
     """Fetch one entity: local SQLite or cache-first FDC, then confidence gate.
 
     Confidence gate (Plan A): if the best USDA match's match_confidence is
@@ -573,7 +578,9 @@ async def _fetch_one(session: aiohttp.ClientSession | None, entity) -> USDAResul
     (fdc_id == -1), discard the weak hit and fall back to
     estimate_nutrition_llm() instead.
     """
-    if _use_local():
+    if use_local is None:
+        use_local = _use_local()
+    if use_local:
         match = await asyncio.to_thread(
             usda_local.lookup,
             entity.food_name,
@@ -582,6 +589,7 @@ async def _fetch_one(session: aiohttp.ClientSession | None, entity) -> USDAResul
         )
         result = _result_from_local(entity, match) if match else _miss_result(entity)
     else:
+        assert session is not None
         result = await _fetch_usda_api(session, entity)
 
     floor = _TUNABLES.usda.match_confidence_floor
@@ -666,8 +674,17 @@ async def usda_lookup_batch(entities: list) -> list[USDAResult]:
     Returns:
         List of USDAResult in same order. Failed lookups have fdc_id=-1.
     """
-    if _use_local():
-        return list(await asyncio.gather(*[_fetch_one(None, e) for e in entities]))
+    use_local = _use_local()
+    if use_local:
+        return list(
+            await asyncio.gather(
+                *[_fetch_one(None, e, use_local=True) for e in entities]
+            )
+        )
 
     async with aiohttp.ClientSession() as session:
-        return list(await asyncio.gather(*[_fetch_one(session, e) for e in entities]))
+        return list(
+            await asyncio.gather(
+                *[_fetch_one(session, e, use_local=False) for e in entities]
+            )
+        )

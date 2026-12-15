@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from datetime import date
+import uuid
+from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy import delete, event
 
 from backend.agent.tools.history import (
     get_category_breakdown,
@@ -14,6 +16,9 @@ from backend.agent.tools.history import (
     summarize_nutrient_checkup,
 )
 from backend.core.nutrition_day import NUTRITION_DATE_SQL, sql_day_params
+from backend.db.models import MealLog, UserGoal
+from backend.db.session import _engine, dispose_engine, get_session
+from tests.conftest import DATABASE_URL_PRESET
 
 
 def _mock_session_factory(session: MagicMock) -> MagicMock:
@@ -100,6 +105,10 @@ async def test_get_macros_for_range_sums_columns():
         "fiber_g": 22.0,
         "n_meals": 3,
     }
+    stmt = str(session.execute.call_args[0][0])
+    assert "deleted_at IS NULL" in stmt
+    assert "logged_at >= :logged_from" in stmt
+    assert "logged_at < :logged_to" in stmt
 
 
 async def test_get_macros_for_range_empty_returns_zeros():
@@ -120,10 +129,10 @@ async def test_get_macros_for_range_empty_returns_zeros():
 
 
 async def test_get_micronutrients_for_range_returns_amount_and_unit():
-    row = MagicMock(total=2.1, unit="mcg")
+    row = MagicMock(nutrient="Vitamin B-12", total=2.1, unit="mcg")
     session = MagicMock()
     exec_result = MagicMock()
-    exec_result.one.return_value = row
+    exec_result.all.return_value = [row]
     session.execute = AsyncMock(return_value=exec_result)
     factory = _mock_session_factory(session)
 
@@ -133,13 +142,17 @@ async def test_get_micronutrients_for_range_returns_amount_and_unit():
         )
 
     assert result == {"Vitamin B-12": {"amount": 2.1, "unit": "mcg"}}
+    assert session.execute.await_count == 1
+    stmt = str(session.execute.call_args[0][0])
+    assert "deleted_at IS NULL" in stmt
+    assert "logged_at >= :logged_from" in stmt
+    assert "logged_at < :logged_to" in stmt
 
 
 async def test_get_micronutrients_for_range_omits_missing_nutrients():
-    row = MagicMock(total=None, unit=None)
     session = MagicMock()
     exec_result = MagicMock()
-    exec_result.one.return_value = row
+    exec_result.all.return_value = []
     session.execute = AsyncMock(return_value=exec_result)
     factory = _mock_session_factory(session)
 
@@ -149,6 +162,158 @@ async def test_get_micronutrients_for_range_omits_missing_nutrients():
         )
 
     assert result == {}
+
+
+async def test_get_micronutrients_for_range_empty_list_skips_db():
+    session = MagicMock()
+    session.execute = AsyncMock()
+    factory = _mock_session_factory(session)
+
+    with patch("backend.agent.tools.history.get_session", return_value=factory):
+        result = await get_micronutrients_for_range(
+            "user-1", date(2026, 6, 11), date(2026, 6, 11), []
+        )
+
+    assert result == {}
+    session.execute.assert_not_awaited()
+
+
+async def test_get_micronutrients_for_range_batches_many_nutrients_in_one_query():
+    rows = [
+        MagicMock(nutrient="Vitamin B-12", total=2.1, unit="mcg"),
+        MagicMock(nutrient="Iron, Fe", total=14.5, unit="mg"),
+    ]
+    session = MagicMock()
+    exec_result = MagicMock()
+    exec_result.all.return_value = rows
+    session.execute = AsyncMock(return_value=exec_result)
+    factory = _mock_session_factory(session)
+
+    requested = [
+        "Total Sugars",
+        "Vitamin C, total ascorbic acid",
+        "Vitamin D (D2 + D3)",
+        "Iron, Fe",
+        "Calcium, Ca",
+        "Vitamin B-12",
+    ]
+    with patch("backend.agent.tools.history.get_session", return_value=factory):
+        result = await get_micronutrients_for_range(
+            "user-1", date(2026, 6, 1), date(2026, 6, 7), requested
+        )
+
+    assert session.execute.await_count == 1
+    assert result == {
+        "Vitamin B-12": {"amount": 2.1, "unit": "mcg"},
+        "Iron, Fe": {"amount": 14.5, "unit": "mg"},
+    }
+
+
+@pytest.mark.skipif(not DATABASE_URL_PRESET, reason="DATABASE_URL not set")
+async def test_soft_deleted_meals_excluded_from_range_queries_in_postgres():
+    """Regression: soft-deleted meals must be excluded from macro and micro ranges."""
+    user_id = str(uuid.uuid4())
+    day = date(2026, 6, 11)
+    logged_ts = datetime(2026, 6, 11, 12, 0, tzinfo=UTC)
+
+    active_meal = MealLog(
+        meal_id=str(uuid.uuid4()),
+        user_id=user_id,
+        meal_type="lunch",
+        logged_at=logged_ts,
+        kcal=400.0,
+        protein_g=30.0,
+        carbs_g=40.0,
+        fat_g=12.0,
+        fiber_g=6.0,
+        entities=[
+            {
+                "food_name": "Salmon",
+                "nutrients": {
+                    "Vitamin B-12": {"amount": 2.4, "unit": "mcg"},
+                    "Iron, Fe": {"amount": 1.2, "unit": "mg"},
+                },
+            },
+            # Verify missing/null nutrients on an item don't crash jsonb_each.
+            {"food_name": "Water", "nutrients": None},
+        ],
+        flags={},
+    )
+    deleted_meal = MealLog(
+        meal_id=str(uuid.uuid4()),
+        user_id=user_id,
+        meal_type="dinner",
+        logged_at=logged_ts,
+        deleted_at=logged_ts,
+        kcal=900.0,
+        protein_g=70.0,
+        carbs_g=80.0,
+        fat_g=30.0,
+        fiber_g=10.0,
+        entities=[
+            {
+                "food_name": "Steak",
+                "nutrients": {
+                    "Vitamin B-12": {"amount": 5.0, "unit": "mcg"},
+                    "Iron, Fe": {"amount": 4.0, "unit": "mg"},
+                },
+            }
+        ],
+        flags={},
+    )
+
+    await dispose_engine()
+    try:
+        async with get_session()() as session:
+            session.add(UserGoal(user_id=user_id))
+            await session.flush()
+            session.add_all([active_meal, deleted_meal])
+            await session.commit()
+
+        macros = await get_macros_for_range(user_id, day, day)
+        assert macros == {
+            "kcal": 400.0,
+            "protein_g": 30.0,
+            "carbs_g": 40.0,
+            "fat_g": 12.0,
+            "fiber_g": 6.0,
+            "n_meals": 1,
+        }
+
+        queries: list[str] = []
+
+        @event.listens_for(_engine().sync_engine, "before_cursor_execute")
+        def _record(_conn, _cursor, statement, _params, _ctx, _execmany):
+            queries.append(statement)
+
+        try:
+            micros = await get_micronutrients_for_range(
+                user_id,
+                day,
+                day,
+                [
+                    "Total Sugars",
+                    "Vitamin C, total ascorbic acid",
+                    "Vitamin D (D2 + D3)",
+                    "Iron, Fe",
+                    "Calcium, Ca",
+                    "Vitamin B-12",
+                ],
+            )
+        finally:
+            event.remove(_engine().sync_engine, "before_cursor_execute", _record)
+
+        assert len(queries) == 1
+        assert micros == {
+            "Vitamin B-12": {"amount": pytest.approx(2.4), "unit": "mcg"},
+            "Iron, Fe": {"amount": pytest.approx(1.2), "unit": "mg"},
+        }
+    finally:
+        async with get_session()() as session:
+            await session.execute(delete(MealLog).where(MealLog.user_id == user_id))
+            await session.execute(delete(UserGoal).where(UserGoal.user_id == user_id))
+            await session.commit()
+        await dispose_engine()
 
 
 async def test_get_food_breakdown_for_range_returns_expected_shape():
