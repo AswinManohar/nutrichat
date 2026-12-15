@@ -21,7 +21,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 
 from backend.agent import coaching
 from backend.agent.actions import (
@@ -678,8 +678,55 @@ async def test_toolset_end_to_end_via_generate_response(db_user: str) -> None:
     assert actions[0].routine_name == "Evening wind-down"
     assert len(actions[0].habits) == 3
     assert actions[0].habits[2].entry_kind == "daily_plan"
-    assert isinstance(actions[1], HabitLoggedAction)
-    assert actions[1].title == "Herbal tea"
-    assert actions[1].status == "done"
-    assert isinstance(actions[2], HabitArchivedAction)
-    assert actions[2].title == "Read before bed"
+    # Turn 2 executes log_habit_completion and archive_habit concurrently.
+    logged = next(a for a in actions[1:] if isinstance(a, HabitLoggedAction))
+    archived = next(a for a in actions[1:] if isinstance(a, HabitArchivedAction))
+    assert logged.title == "Herbal tea"
+    assert logged.status == "done"
+    assert archived.title == "Read before bed"
+
+
+@_SKIP_DB
+async def test_save_routine_plan_executes_in_minimal_queries(db_user: str) -> None:
+    """Batch save resolves timezone, routines, and habits in one transaction."""
+    engine = get_session().kw["bind"]
+    queries: list[str] = []
+
+    def _record_sql(
+        _conn: object,
+        _cursor: object,
+        statement: str,
+        _params: object,
+        _context: object,
+        _executemany: object,
+    ) -> None:
+        queries.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", _record_sql)
+    try:
+        drafts = [
+            HabitDraft(title=f"Plan habit {i}", schedule_kind="daily") for i in range(7)
+        ]
+        _, action = await save_routine_plan_for_user(
+            db_user, drafts, routine_name="Morning stack"
+        )
+        assert action is not None and len(action.habits) == 7
+        # 1 tz + 1 active habits + 1 routines + 1 insert routine + 1 multi-row insert
+        assert len(queries) <= 5, f"Expected <= 5 SQL queries, got {len(queries)}"
+
+        queries.clear()
+        mixed = [
+            HabitDraft(title=f"Plan habit {i}", schedule_kind="weekdays")
+            for i in range(5)
+        ] + [
+            HabitDraft(title=f"New habit {i}", schedule_kind="daily") for i in range(2)
+        ]
+        msg, action2 = await save_routine_plan_for_user(
+            db_user, mixed, routine_name="Morning stack"
+        )
+        assert "created 2" in msg and "updated 5" in msg
+        assert action2 is not None and len(action2.habits) == 7
+        # 1 tz + 1 active habits + 1 routines + 1 batched update + 1 multi-row insert
+        assert len(queries) <= 5, f"Expected <= 5 SQL queries, got {len(queries)}"
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", _record_sql)
