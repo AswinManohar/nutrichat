@@ -25,7 +25,7 @@ from backend.agent.tools.replace_ingredient import (
     resolve_ingredient,
 )
 from backend.agent.tools.saved_meals import find_saved_meal  # re-exported for callers
-from backend.agent.tools.usda import USDAResult
+from backend.agent.tools.usda import USDAResult, coalesce_legacy_macros
 from backend.auth.supabase import get_current_user_id
 from backend.db.models import MealLog, UserMeal
 from backend.db.redis_client import current_day_bounds
@@ -253,9 +253,11 @@ def _scaled_result(stored: dict, edited_qty_g: float, portion: float) -> USDARes
 def _build_ingredients(items: list[IngredientIn], portion: float) -> list[dict]:
     """Scale card ingredients server-side into storable dicts.
 
-    Each item is scaled to `(target_qty_g or qty_g) * portion`. Unknown macros
-    stay None; extra card fields pass through. Only explicitly scaled fields
-    override the client values.
+    Each item is scaled to `(target_qty_g or qty_g) * portion`. Legacy-required
+    unknown macros (protein/carbs/fat/fiber) serialize as 0.0 via JSON mode and
+    are recorded in ``unknown_nutrients`` so persisted JSONB never contains null
+    macro numbers while unknown state is preserved; extra card fields pass
+    through.
 
     Args:
         items: Ingredients as sent by the client.
@@ -268,7 +270,7 @@ def _build_ingredients(items: list[IngredientIn], portion: float) -> list[dict]:
     for item in items:
         raw = item.model_dump(exclude={"target_qty_g"})
         scaled = _scaled_result(raw, item.target_qty_g or item.qty_g, portion)
-        built.append({**raw, **scaled.model_dump(exclude_unset=True)})
+        built.append({**raw, **scaled.model_dump(mode="json", exclude_unset=True)})
     return built
 
 
@@ -364,7 +366,7 @@ async def get_meal(
         base = _summary(meal)
         return MyMealDetail(
             **base.model_dump(),
-            ingredients=meal.ingredients,
+            ingredients=coalesce_legacy_macros(meal.ingredients),
             updated_at=meal.updated_at,
         )
 
@@ -454,7 +456,7 @@ async def save_meal(
         base = _summary(meal)
         return MyMealDetail(
             **base.model_dump(),
-            ingredients=meal.ingredients,
+            ingredients=coalesce_legacy_macros(meal.ingredients),
             updated_at=meal.updated_at,
         )
 
@@ -487,7 +489,7 @@ async def update_meal(
         if meal.updated_at != req.expected_updated_at:
             current = MyMealDetail(
                 **_summary(meal).model_dump(),
-                ingredients=meal.ingredients,
+                ingredients=coalesce_legacy_macros(meal.ingredients),
                 updated_at=meal.updated_at,
             )
             raise HTTPException(

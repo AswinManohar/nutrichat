@@ -20,6 +20,7 @@ from backend.agent.tools.meals import (
     soft_delete_meal,
 )
 from backend.agent.tools.meals import log_meal as persist_meal
+from backend.agent.tools.usda import coalesce_legacy_macros
 from backend.api.my_meals import _scaled_result
 from backend.auth.supabase import get_current_user_id
 from backend.config import get_tunables
@@ -711,7 +712,7 @@ async def get_meal_log(
     if row is None:
         raise HTTPException(status_code=404, detail="Meal not found")
 
-    entities = _entities_list(row.entities)
+    entities = coalesce_legacy_macros(_entities_list(row.entities))
     return MealLogDetail(
         meal_id=row.meal_id,
         meal_type=row.meal_type,

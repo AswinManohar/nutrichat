@@ -214,6 +214,40 @@ def test_detail_handles_entities_stored_as_json_string(
     assert resp.json()["items"] == [{"food_name": "rice"}]
 
 
+def test_detail_coalesces_historical_null_legacy_macros(
+    client: TestClient,
+    patch_get_session: Callable[..., MagicMock],
+    session_returning_scalar_one: Callable[[object], MagicMock],
+) -> None:
+    items = [
+        {
+            "food_name": "English muffins, plain, enriched",
+            "fdc_id": 167515,
+            "qty_g": 57.0,
+            "kcal": 134.0,
+            "protein_g": 4.4,
+            "carbs_g": None,
+            "fat_g": 1.0,
+            "fiber_g": None,
+            "sugar_g": None,
+        }
+    ]
+    row = _mock_row(entities=items)
+    session = session_returning_scalar_one(row)
+    patch_get_session(meals_api, session)
+
+    resp = client.get("/meals/log/meal-1")
+
+    assert resp.status_code == 200
+    (item,) = resp.json()["items"]
+    assert item["protein_g"] == 4.4
+    assert item["carbs_g"] == 0.0
+    assert item["fat_g"] == 1.0
+    assert item["fiber_g"] == 0.0
+    assert item["sugar_g"] is None
+    assert set(item["unknown_nutrients"]) == {"carbs_g", "fiber_g"}
+
+
 def test_detail_404_when_missing(
     client: TestClient,
     patch_get_session: Callable[..., MagicMock],

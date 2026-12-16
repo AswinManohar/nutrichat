@@ -100,3 +100,8 @@
 {"text": "pause my stretching habit", "expect": "coaching", "category": "habit_routine", "note": "habit archive/pause command", "source": "synthetic", "expect_offer": false}
 {"text": "add buy groceries to my plan for tomorrow", "expect": "coaching", "category": "habit_routine", "note": "one-off daily plan item", "source": "synthetic", "expect_offer": false}
 {"text": "review my nutrition goals on the 1st of each month", "expect": "coaching", "category": "habit_routine", "note": "monthly habit scheduling", "source": "synthetic", "expect_offer": false}
+{"text": "I finished my morning water", "expect": "coaching", "category": "habit_routine", "note": "natural declarative habit check-off mentioning water", "source": "synthetic", "expect_offer": false}
+{"text": "done with my hydration routine", "expect": "coaching", "category": "habit_routine", "note": "declarative completion of hydration routine", "source": "synthetic", "expect_offer": false}
+{"text": "just completed my vitamin habit", "expect": "coaching", "category": "habit_routine", "note": "declarative completion of supplement habit", "source": "synthetic", "expect_offer": false}
+{"text": "finished my Sunday meal prep", "expect": "coaching", "category": "habit_routine", "note": "declarative completion of meal-prep routine", "source": "synthetic", "expect_offer": false}
+{"text": "I did my morning stretching today", "expect": "coaching", "category": "habit_routine", "note": "natural declarative habit completion without habit keyword", "source": "synthetic", "expect_offer": false}

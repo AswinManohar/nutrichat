@@ -129,7 +129,12 @@ def test_pending_card_resolved_after_log_items(
     # Pending card is gone.
     resp = client.get(f"/meals/pending?conversation_id={_CONVO}")
     assert resp.status_code == 200
-    assert resp.json() == {"paused": False}
+    assert resp.json() == {
+        "status": "idle",
+        "message": "",
+        "paused": False,
+        "items": [],
+    }
 
 
 def test_log_items_without_conversation_id_does_not_touch_pending(
@@ -216,7 +221,12 @@ def test_replayed_client_request_id_stays_idempotent_and_still_resolves(
     logged.assert_awaited_once()  # still only the first call
 
     resp = client.get(f"/meals/pending?conversation_id={_CONVO}")
-    assert resp.json() == {"paused": False}
+    assert resp.json() == {
+        "status": "idle",
+        "message": "",
+        "paused": False,
+        "items": [],
+    }
 
 
 # ---------------------------------------------------------------------------

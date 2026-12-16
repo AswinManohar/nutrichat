@@ -79,6 +79,45 @@ def sum_known(values: Iterable[float | None]) -> float:
     return sum(v for v in values if v is not None)
 
 
+def coalesce_legacy_macros(items: list[dict]) -> list[dict]:
+    """Coalesce legacy-required null macros to 0.0 on stored JSONB items.
+
+    New rows are written via ``USDAResult.model_dump(mode="json")`` so they
+    never store null legacy macros, while historical rows persisted before that
+    fix may still contain ``None`` for ``protein_g``/``carbs_g``/``fat_g``/
+    ``fiber_g``. Each such null is replaced with ``0.0`` and recorded in
+    ``unknown_nutrients`` so strict clients never crash and unknown state is
+    preserved.
+
+    Args:
+        items: Deserialized JSONB item dicts from ``meal_log.entities`` or
+            ``user_meal.ingredients``.
+
+    Returns:
+        List of item dicts with no ``None`` values in legacy-required macros.
+    """
+    out: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            out.append(item)
+            continue
+        null_keys = [
+            m for m in _LEGACY_REQUIRED_MACROS if m in item and item[m] is None
+        ]
+        if not null_keys:
+            out.append(item)
+            continue
+        fixed = dict(item)
+        unknown = list(fixed.get("unknown_nutrients") or [])
+        for key in null_keys:
+            fixed[key] = 0.0
+            if key not in unknown:
+                unknown.append(key)
+        fixed["unknown_nutrients"] = unknown
+        out.append(fixed)
+    return out
+
+
 class NutrientValue(BaseModel):
     amount: float
     unit: str  # g, mg, mcg, kcal

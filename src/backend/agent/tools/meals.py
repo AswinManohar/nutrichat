@@ -476,7 +476,9 @@ async def _insert_meal_log(
             prepared to catch this and treat it as "already logged".
     """
     meal_id = str(uuid.uuid4())
-    entities = [r.model_dump() for r in usda_results]
+    # Serialize in JSON mode so USDAResult._legacy_number coalesces None -> 0.0
+    # for legacy-required macros while recording them in unknown_nutrients.
+    entities = [r.model_dump(mode="json") for r in usda_results]
     flags = {**_junk_flags(usda_results), **(extra_flags or {})}
     async with get_session()() as session:
         await session.execute(

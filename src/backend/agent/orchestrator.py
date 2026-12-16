@@ -442,14 +442,15 @@ async def get_pending_card(
         checkpointer: AsyncPostgresSaver instance from app.state.
 
     Returns:
-        `{"paused": False}` when no interrupt is pending, otherwise
+        `{"status": "idle", "message": "", "paused": False, "items": []}` when
+        no interrupt is pending, otherwise
         `{"status": "pending", "paused": True, "message": ..., "items": ...}`.
     """
     graph = _graph_for(checkpointer)
     config = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
     state = await graph.aget_state(config)
     if not state.next or state.values.get("resolved"):
-        return {"paused": False}
+        return {"status": "idle", "message": "", "paused": False, "items": []}
     messages = state.values.get("messages", [])
     ai_texts = [m.content for m in messages if getattr(m, "type", "") == "ai"]
     return {

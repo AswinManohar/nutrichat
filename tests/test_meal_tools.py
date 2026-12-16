@@ -210,3 +210,70 @@ async def test_log_meal_excludes_misses():
 
     assert result.n_items == 1
     assert result.kcal == pytest.approx(182.0)
+
+
+async def test_insert_meal_log_coalesces_null_legacy_macros():
+    """Persisted meal_log.entities must never contain null for legacy-required macros.
+
+    Bundled USDA foods like English muffins (167515) have fiber_g=None. Clients
+    parse protein_g/carbs_g/fat_g/fiber_g as required numbers and read
+    unknown_nutrients to distinguish unknown from measured zero.
+    """
+    import json
+    from unittest.mock import MagicMock
+
+    from backend.agent.tools.meals import _insert_meal_log
+
+    english_muffin = USDAResult(
+        fdc_id=167515,
+        food_name="English muffins, plain, enriched",
+        qty_g=57.0,
+        match_confidence=0.95,
+        candidates=[],
+        kcal=134.0,
+        protein_g=4.4,
+        carbs_g=None,
+        fat_g=1.0,
+        fiber_g=None,
+        sugar_g=None,
+        sat_fat_g=None,
+        nutrients={},
+    )
+    session = MagicMock()
+    session.execute = AsyncMock()
+    session.commit = AsyncMock()
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=session)
+    ctx.__aexit__ = AsyncMock(return_value=False)
+    factory = MagicMock(return_value=ctx)
+
+    with patch("backend.agent.tools.meals.get_session", return_value=factory):
+        await _insert_meal_log(
+            user_id="user-1",
+            meal_type="breakfast",
+            usda_results=[english_muffin],
+            totals={
+                "kcal": 134.0,
+                "protein_g": 4.4,
+                "carbs_g": 0.0,
+                "fat_g": 1.0,
+                "fiber_g": 0.0,
+            },
+        )
+
+    _, params = session.execute.call_args.args
+    stored_entities = json.loads(params["entities"])
+    assert len(stored_entities) == 1
+    ent = stored_entities[0]
+    assert ent["protein_g"] == 4.4
+    assert ent["carbs_g"] == 0.0
+    assert ent["fat_g"] == 1.0
+    assert ent["fiber_g"] == 0.0
+    assert ent["sugar_g"] is None
+    assert ent["sat_fat_g"] is None
+    assert set(ent["unknown_nutrients"]) == {
+        "carbs_g",
+        "fiber_g",
+        "sugar_g",
+        "sat_fat_g",
+    }

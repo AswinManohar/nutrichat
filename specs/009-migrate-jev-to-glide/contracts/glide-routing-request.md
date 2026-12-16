@@ -28,9 +28,12 @@ Headers: `X-API-Key: $FASTINO_API_KEY`, `Content-Type: application/json`.
 - Exactly these three top-level keys. Anything else returns `422`.
 - State is the current message text only. No user id, history, goals,
   conditions or profile (001 FR-015).
-- Question text is the Jev wording, unchanged. `intent.criteria.log_meal` and
-  `.coaching` are objects today (`covers`, `excludes`, `examples`); if GLiDE
-  rejects that, they are rendered to one string each (research R2).
+- Question text starts from the Jev wording and extends `intent` and
+  `reports_food` criteria to cover habit/routine management and conversational
+  check-offs (including hydration/water, supplement, and meal-prep habits).
+  `intent.criteria.log_meal` and `.coaching` are objects today (`covers`,
+  `excludes`, `examples`); if GLiDE rejects that, they are rendered to one
+  string each (research R2).
 - Any wording or shape change re-runs the routing gate.
 - **Holdout rule** (unchanged): no string in any criteria text equals a `text`
   in `eval/cases/intent_routing.jsonl`; enforced by a unit test.
