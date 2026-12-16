@@ -196,13 +196,24 @@ fun SettingsContent(
 ) {
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showSavedToast by remember { mutableStateOf(false) }
+    var showSaveErrorToast by remember { mutableStateOf(false) }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     LaunchedEffect(uiState.savedTick) {
         if (uiState.savedTick > 0) {
+            showSaveErrorToast = false
             showSavedToast = true
             delay(1500)
             showSavedToast = false
+        }
+    }
+
+    LaunchedEffect(uiState.saveErrorTick) {
+        if (uiState.saveErrorTick > 0) {
+            showSavedToast = false
+            showSaveErrorToast = true
+            delay(2500)
+            showSaveErrorToast = false
         }
     }
 
@@ -333,8 +344,13 @@ fun SettingsContent(
         }
 
         InkToast(
-            text = stringResource(R.string.settings_saved_toast),
-            visible = showSavedToast,
+            text =
+                if (showSaveErrorToast) {
+                    stringResource(R.string.settings_save_error_toast)
+                } else {
+                    stringResource(R.string.settings_saved_toast)
+                },
+            visible = showSavedToast || showSaveErrorToast,
             modifier =
                 Modifier
                     .align(Alignment.BottomCenter)

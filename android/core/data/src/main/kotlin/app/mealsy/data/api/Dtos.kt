@@ -20,11 +20,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.double
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 
 // ---------------------------------------------------------------------------
 // POST /meals/log, GET /meals/pending
@@ -41,8 +40,8 @@ data class LogTurnRequest(
 
 @Serializable
 data class LogTurnResponse(
-    val status: String,
-    val message: String,
+    val status: String = "",
+    val message: String = "",
     val paused: Boolean,
     val items: List<ItemDto> = emptyList(),
     val deduplicated: Boolean = false,
@@ -162,14 +161,14 @@ object ItemDtoSerializer : KSerializer<ItemDto> {
 
         return ItemDto(
             foodName = obj.getValue("food_name").jsonPrimitive.content,
-            qtyG = obj.getValue("qty_g").jsonPrimitive.double,
+            qtyG = obj["qty_g"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
             targetQtyG = obj["target_qty_g"]?.jsonPrimitive?.doubleOrNull,
-            kcal = obj.getValue("kcal").jsonPrimitive.double,
-            proteinG = obj.getValue("protein_g").jsonPrimitive.double,
-            carbsG = obj.getValue("carbs_g").jsonPrimitive.double,
-            fatG = obj.getValue("fat_g").jsonPrimitive.double,
-            fiberG = obj.getValue("fiber_g").jsonPrimitive.double,
-            fdcId = obj.getValue("fdc_id").jsonPrimitive.long,
+            kcal = obj["kcal"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+            proteinG = obj["protein_g"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+            carbsG = obj["carbs_g"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+            fatG = obj["fat_g"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+            fiberG = obj["fiber_g"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+            fdcId = obj["fdc_id"]?.jsonPrimitive?.longOrNull ?: 0L,
             estimated = obj["estimated"]?.jsonPrimitive?.booleanOrNull ?: false,
             extras = JsonObject(obj.filterKeys { it !in ITEM_DTO_KNOWN_KEYS }),
             candidates = obj["candidates"]?.let { parseCandidates(it) } ?: emptyList(),
@@ -751,6 +750,6 @@ fun CardItem.toSavedIngredientDto(portion: Double): ItemDto {
  */
 @Serializable
 data class CoachingFeedbackRequest(
-    val rating: Int,
+    val rating: String,
     val comment: String? = null,
 )

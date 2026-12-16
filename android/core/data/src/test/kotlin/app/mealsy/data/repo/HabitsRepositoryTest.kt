@@ -11,6 +11,8 @@ import app.mealsy.data.offline.MealsyDb
 import app.mealsy.domain.HabitCellStateDomain
 import app.mealsy.domain.HabitLogStatus
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -223,5 +225,194 @@ class HabitsRepositoryTest {
             repo.pauseHabit("h-1")
             assertEquals(0, repo.plansByDate.value["2026-12-14"]!!.items.size)
             assertEquals(0, repo.heatmaps.value!!.size)
+        }
+
+    @Test
+    fun `concurrent toggle failure on habit A preserves sibling habit B completion in memory and Room`() =
+        runTest {
+            val twoHabitPlanJson =
+                """
+                {
+                  "date": "2026-12-14",
+                  "timezone": "Europe/Berlin",
+                  "completed_count": 0,
+                  "skipped_count": 0,
+                  "total_count": 2,
+                  "items": [
+                    {
+                      "habit": {
+                        "id": "h-a",
+                        "entry_kind": "habit",
+                        "title": "Morning water",
+                        "category": "hydration",
+                        "schedule_kind": "daily",
+                        "schedule_label": "Daily · 07:00",
+                        "scheduled_time": "07:00:00",
+                        "source": "user",
+                        "active_from": "2026-12-01",
+                        "sort_order": 0
+                      },
+                      "status": null
+                    },
+                    {
+                      "habit": {
+                        "id": "h-b",
+                        "entry_kind": "habit",
+                        "title": "Evening walk",
+                        "category": "movement",
+                        "schedule_kind": "daily",
+                        "schedule_label": "Daily · 19:00",
+                        "scheduled_time": "19:00:00",
+                        "source": "user",
+                        "active_from": "2026-12-01",
+                        "sort_order": 1
+                      },
+                      "status": null
+                    }
+                  ]
+                }
+                """.trimIndent()
+            val twoHabitHeatmapJson =
+                """
+                {
+                  "habits": [
+                    {
+                      "habit": {
+                        "id": "h-a",
+                        "entry_kind": "habit",
+                        "title": "Morning water",
+                        "category": "hydration",
+                        "schedule_kind": "daily",
+                        "schedule_label": "Daily · 07:00",
+                        "scheduled_time": "07:00:00",
+                        "source": "user",
+                        "active_from": "2026-12-01",
+                        "sort_order": 0
+                      },
+                      "rhythm_label": "Daily · 5 of 7 this week",
+                      "pulse": { "kind": "steady", "message": "Steady.", "missed_consecutive": 0, "can_adjust": false },
+                      "cells": [ {"date": "2026-12-14", "state": "missed"} ]
+                    },
+                    {
+                      "habit": {
+                        "id": "h-b",
+                        "entry_kind": "habit",
+                        "title": "Evening walk",
+                        "category": "movement",
+                        "schedule_kind": "daily",
+                        "schedule_label": "Daily · 19:00",
+                        "scheduled_time": "19:00:00",
+                        "source": "user",
+                        "active_from": "2026-12-01",
+                        "sort_order": 1
+                      },
+                      "rhythm_label": "Daily · 5 of 7 this week",
+                      "pulse": { "kind": "steady", "message": "Steady.", "missed_consecutive": 0, "can_adjust": false },
+                      "cells": [ {"date": "2026-12-14", "state": "missed"} ]
+                    }
+                  ]
+                }
+                """.trimIndent()
+
+            val aRequestStarted = java.util.concurrent.CountDownLatch(1)
+            val releaseA = java.util.concurrent.CountDownLatch(1)
+            server.dispatcher =
+                object : okhttp3.mockwebserver.Dispatcher() {
+                    override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/habits/plan") -> MockResponse().setBody(twoHabitPlanJson)
+                            path.startsWith("/habits/heatmap") -> MockResponse().setBody(twoHabitHeatmapJson)
+                            path == "/habits/h-a/logs/2026-12-14" -> {
+                                aRequestStarted.countDown()
+                                releaseA.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                                MockResponse().setResponseCode(500)
+                            }
+                            path == "/habits/h-b/logs/2026-12-14" -> {
+                                MockResponse().setBody(
+                                    """
+                                    {
+                                      "id": "log-b",
+                                      "habit_id": "h-b",
+                                      "log_date": "2026-12-14",
+                                      "status": "done",
+                                      "source": "user",
+                                      "completed_at": "2026-12-14T19:00:00Z",
+                                      "updated_at": "2026-12-14T19:00:00Z"
+                                    }
+                                    """.trimIndent(),
+                                )
+                            }
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            repo.refreshPlan("2026-12-14")
+            repo.refreshHeatmaps(42)
+
+            // Start Habit A toggle (will suspend on MockWebServer until B completes, then fail with 500)
+            val jobA =
+                async(Dispatchers.IO) {
+                    runCatching { repo.toggleHabitDone("h-a", "2026-12-14", targetDone = true) }
+                }
+            assertTrue(aRequestStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+
+            // Concurrently toggle Habit B (succeeds with 200)
+            repo.toggleHabitDone("h-b", "2026-12-14", targetDone = true)
+
+            // Now let Habit A fail and roll back
+            releaseA.countDown()
+            assertTrue(jobA.await().isFailure)
+
+            // Habit A must be rolled back, while Habit B must remain Done!
+            val plan = repo.plansByDate.value["2026-12-14"]!!
+            assertNull(plan.items.first { it.habit.id == "h-a" }.status)
+            assertEquals(HabitLogStatus.Done, plan.items.first { it.habit.id == "h-b" }.status)
+            assertEquals(1, plan.completedCount)
+
+            val heatmaps = repo.heatmaps.value!!
+            assertEquals(
+                HabitCellStateDomain.Missed,
+                heatmaps.first { it.habit.id == "h-a" }.cells.single().state,
+            )
+            assertEquals(
+                HabitCellStateDomain.Done,
+                heatmaps.first { it.habit.id == "h-b" }.cells.single().state,
+            )
+
+            // Room cache must also reflect A=null, B=Done on cold start
+            val freshRepo = HabitsRepository(api, cacheStore, json)
+            val persistedPlan = freshRepo.loadCachedPlan("2026-12-14")!!
+            assertNull(persistedPlan.items.first { it.habit.id == "h-a" }.status)
+            assertEquals(HabitLogStatus.Done, persistedPlan.items.first { it.habit.id == "h-b" }.status)
+            val persistedHeatmaps = freshRepo.loadCachedHeatmaps(42)!!
+            assertEquals(
+                HabitCellStateDomain.Done,
+                persistedHeatmaps.first { it.habit.id == "h-b" }.cells.single().state,
+            )
+        }
+
+    @Test
+    fun `clearCache wipes both in-memory flows and Room habit_cache`() =
+        runTest {
+            server.enqueue(MockResponse().setBody(samplePlanJson))
+            server.enqueue(MockResponse().setBody(sampleHeatmapJson))
+            repo.refreshPlan("2026-12-14")
+            repo.refreshHeatmaps(42)
+
+            assertNotNull(repo.plansByDate.value["2026-12-14"])
+            assertNotNull(repo.heatmaps.value)
+
+            repo.clearCache()
+
+            assertTrue(repo.plansByDate.value.isEmpty())
+            assertNull(repo.heatmaps.value)
+            assertTrue(repo.routines.value.isEmpty())
+
+            // Cold start with a fresh repository against the same Room DB sees nothing.
+            val freshRepo = HabitsRepository(api, cacheStore, json)
+            assertNull(freshRepo.loadCachedPlan("2026-12-14"))
+            assertNull(freshRepo.loadCachedHeatmaps(42))
         }
 }

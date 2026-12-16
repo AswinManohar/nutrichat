@@ -16,6 +16,7 @@ import app.mealsy.android.ui.onboarding.OnboardingGoal
 import app.mealsy.data.api.MealsyApi
 import app.mealsy.data.auth.SessionManager
 import app.mealsy.data.repo.GoalsRepository
+import app.mealsy.data.repo.HabitsRepository
 import app.mealsy.data.repo.ProfileStore
 import app.mealsy.domain.Goals
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -106,6 +107,10 @@ data class SettingsUiState(
     /** Bumped on every successful debounced/immediate goals save — the screen
      *  keys an [app.mealsy.android.design.components.InkToast] "Saved" pulse off it. */
     val savedTick: Int = 0,
+    /** Bumped on every failed goals save — the screen surfaces an error toast. */
+    val saveErrorTick: Int = 0,
+    /** True after a failed goals save until the next successful save. */
+    val saveError: Boolean = false,
 )
 
 /**
@@ -136,6 +141,7 @@ class SettingsViewModel
         private val tokenStore: DeviceTokenStore,
         private val notificationPermissionChecker: NotificationPermissionChecker,
         private val profileStore: ProfileStore,
+        private val habitsRepository: HabitsRepository,
         @AppVersionCode private val currentVersionCode: Int,
         @AppVersionName versionName: String,
     ) : ViewModel() {
@@ -153,6 +159,9 @@ class SettingsViewModel
 
         /** The last goals fetched/saved while in `goals` mode — restored when the tracking toggle is switched back on. */
         private var lastKnownGoals: Goals? = null
+
+        /** Preserved from the backend's `GET /goals` so `PUT /goals` never wipes `first_meal_time` to `null`. */
+        private var loadedFirstMealTime: String? = null
 
         /** Cancelled and relaunched on every numeric/dietary edit — see [scheduleDebouncedSave]. */
         private var saveJob: Job? = null
@@ -196,7 +205,10 @@ class SettingsViewModel
                     } catch (exc: Exception) {
                         null
                     }
-                if (goals != null && goals.trackingMode == "goals") lastKnownGoals = goals
+                if (goals != null) {
+                    loadedFirstMealTime = goals.firstMealTime
+                    if (goals.trackingMode == "goals") lastKnownGoals = goals
+                }
                 _uiState.update {
                     if (goals != null) {
                         it.copy(
@@ -446,6 +458,7 @@ class SettingsViewModel
                         proteinGoal = null,
                         fiberGoal = null,
                         dietaryPrefs = state.dietaryPrefs.associateWith { true },
+                        firstMealTime = loadedFirstMealTime,
                     )
                 } else {
                     Goals(
@@ -454,16 +467,18 @@ class SettingsViewModel
                         proteinGoal = state.proteinGoal,
                         fiberGoal = state.fiberGoal,
                         dietaryPrefs = state.dietaryPrefs.associateWith { true },
+                        firstMealTime = loadedFirstMealTime,
                     )
                 }
             try {
-                goalsRepository.update(goals)
+                val saved = goalsRepository.update(goals)
+                saved.firstMealTime?.let { loadedFirstMealTime = it }
                 if (goals.trackingMode == "goals") lastKnownGoals = goals
-                _uiState.update { it.copy(savedTick = it.savedTick + 1) }
+                _uiState.update { it.copy(savedTick = it.savedTick + 1, saveError = false) }
             } catch (exc: CancellationException) {
                 throw exc
             } catch (exc: Exception) {
-                // Best-effort — the next edit (or app reopen) retries via loadGoals().
+                _uiState.update { it.copy(saveErrorTick = it.saveErrorTick + 1, saveError = true) }
             }
         }
 
@@ -565,6 +580,7 @@ class SettingsViewModel
                 try {
                     api.deleteAccount()
                     sessionManager.signOut()
+                    clearHabitsCache()
                     _uiState.update { it.copy(deletingAccount = false, signedOut = true) }
                 } catch (exc: CancellationException) {
                     throw exc
@@ -590,7 +606,18 @@ class SettingsViewModel
         fun signOut() {
             viewModelScope.launch {
                 sessionManager.signOut()
+                clearHabitsCache()
                 _uiState.update { it.copy(signedOut = true) }
+            }
+        }
+
+        private suspend fun clearHabitsCache() {
+            try {
+                habitsRepository.clearCache()
+            } catch (exc: CancellationException) {
+                throw exc
+            } catch (_: Exception) {
+                // Best-effort — sign-out must complete even if local cache clear fails.
             }
         }
 

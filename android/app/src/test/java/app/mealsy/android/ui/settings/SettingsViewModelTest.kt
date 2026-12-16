@@ -11,14 +11,19 @@ import app.mealsy.android.ui.onboarding.DEFAULT_KCAL_GOAL
 import app.mealsy.android.ui.onboarding.DEFAULT_PROTEIN_GOAL
 import app.mealsy.android.ui.onboarding.OnboardingGoal
 import app.mealsy.data.api.AppMetaResponse
+import app.mealsy.data.api.DailyPlanItemDto
+import app.mealsy.data.api.DailyPlanViewDto
 import app.mealsy.data.api.GoalRequest
 import app.mealsy.data.api.GoalsResponse
+import app.mealsy.data.api.HabitViewDto
 import app.mealsy.data.api.RegisterDeviceRequest
 import app.mealsy.data.auth.AuthGateway
 import app.mealsy.data.auth.ProfileMetadata
 import app.mealsy.data.auth.SessionManager
 import app.mealsy.data.auth.SessionState
+import app.mealsy.data.local.HabitCacheStore
 import app.mealsy.data.repo.GoalsRepository
+import app.mealsy.data.repo.HabitsRepository
 import app.mealsy.data.repo.Profile
 import app.mealsy.data.repo.ProfileStore
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +35,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,6 +43,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 
 /** Minimal [AuthGateway] fake, same convention as `SessionManagerTest`/`AppNavViewModelTest`. */
 private class FakeAuthGateway(
@@ -102,10 +109,16 @@ private class FakeProfileStore(initial: Profile = Profile()) : ProfileStore {
 private class FakeMealsyApi(
     private val onGoals: (suspend () -> GoalsResponse)? = null,
     private var onDeleteAccount: (suspend () -> Unit)? = null,
+    private var onUpdateGoals: (suspend (GoalRequest) -> GoalsResponse)? = null,
+    private val onHabitPlan: (suspend (String?) -> DailyPlanViewDto)? = null,
 ) : StubMealsyApi() {
     /** Swaps the delete behavior mid-test, e.g. to simulate a retry that now succeeds. */
     fun setOnDeleteAccount(block: (suspend () -> Unit)?) {
         onDeleteAccount = block
+    }
+
+    fun setOnUpdateGoals(block: (suspend (GoalRequest) -> GoalsResponse)?) {
+        onUpdateGoals = block
     }
 
     var deleteAccountCallCount = 0
@@ -113,16 +126,21 @@ private class FakeMealsyApi(
 
     override suspend fun goals(): GoalsResponse = onGoals?.invoke() ?: error("onGoals not configured for this test")
 
+    override suspend fun habitPlan(date: String?): DailyPlanViewDto =
+        onHabitPlan?.invoke(date) ?: error("onHabitPlan not configured for this test")
+
     val updateGoalsCalls = mutableListOf<GoalRequest>()
 
     override suspend fun updateGoals(body: GoalRequest): GoalsResponse {
         updateGoalsCalls += body
+        onUpdateGoals?.let { return it(body) }
         return GoalsResponse(
             trackingMode = body.trackingMode,
             kcalGoal = body.kcalGoal,
             proteinGoal = body.proteinGoal,
             fiberGoal = body.fiberGoal,
             dietaryPrefs = body.dietaryPrefs,
+            firstMealTime = body.firstMealTime,
         )
     }
 
@@ -173,6 +191,27 @@ private class FakeDeviceTokenStore : DeviceTokenStore {
  * "permanently denied after [permanentlyDeniedAfter] requests" behavior
  * without touching `PackageManager`/`NotificationManagerCompat`.
  */
+private class SettingsFakeHabitCacheStore : HabitCacheStore {
+    val entries = LinkedHashMap<String, String>()
+
+    override suspend fun read(key: String): String? = entries[key]
+
+    override suspend fun write(
+        key: String,
+        payloadJson: String,
+    ) {
+        entries[key] = payloadJson
+    }
+
+    override suspend fun delete(key: String) {
+        entries.remove(key)
+    }
+
+    override suspend fun clearAll() {
+        entries.clear()
+    }
+}
+
 private class FakeNotificationPermissionChecker(
     private var granted: Boolean = true,
     private val permanentlyDeniedAfter: Int = 2,
@@ -217,6 +256,8 @@ class SettingsViewModelTest {
         tokenStore: FakeDeviceTokenStore = FakeDeviceTokenStore(),
         notificationPermissionChecker: FakeNotificationPermissionChecker = FakeNotificationPermissionChecker(),
         profileStore: FakeProfileStore = FakeProfileStore(),
+        habitsRepository: HabitsRepository =
+            HabitsRepository(api, SettingsFakeHabitCacheStore(), Json { ignoreUnknownKeys = true }),
         fcmToken: String? = null,
     ): Quad<SettingsViewModel, FakeMealsyApi, FakeAuthGateway, FakeDeviceTokenStore> {
         val sessionManager = SessionManager(authGateway, onSignOut)
@@ -238,6 +279,7 @@ class SettingsViewModelTest {
                 tokenStore = tokenStore,
                 notificationPermissionChecker = notificationPermissionChecker,
                 profileStore = profileStore,
+                habitsRepository = habitsRepository,
                 currentVersionCode = 1,
                 versionName = "1.0",
             )
@@ -658,5 +700,111 @@ class SettingsViewModelTest {
             val lastPrefs = capturedApi.updateGoalsCalls.last().dietaryPrefs.keys
             assertTrue("vegetarian" in lastPrefs)
             assertTrue("gluten_free" in lastPrefs)
+        }
+
+    @Test
+    fun `performSave preserves loaded firstMealTime across goals and mindful updates`() =
+        runTest {
+            val api =
+                FakeMealsyApi(
+                    onGoals = {
+                        GoalsResponse(
+                            trackingMode = "goals",
+                            kcalGoal = 2000.0,
+                            proteinGoal = 100.0,
+                            fiberGoal = 30.0,
+                            firstMealTime = "08:30",
+                        )
+                    },
+                )
+            val (viewModel, capturedApi, _) = viewModel(api = api)
+            dispatcher.scheduler.advanceUntilIdle()
+
+            viewModel.setKcalGoal(2100.0)
+            dispatcher.scheduler.advanceTimeBy(GOALS_SAVE_DEBOUNCE_MS + 100)
+            assertEquals("08:30", capturedApi.updateGoalsCalls.last().firstMealTime)
+
+            viewModel.setTrackingEnabled(false)
+            dispatcher.scheduler.advanceUntilIdle()
+            assertEquals("08:30", capturedApi.updateGoalsCalls.last().firstMealTime)
+        }
+
+    @Test
+    fun `performSave surfaces saveErrorTick on PUT goals failure and clears it on next success`() =
+        runTest {
+            val api =
+                FakeMealsyApi(
+                    onGoals = ::echoGoals,
+                    onUpdateGoals = { throw IOException("offline") },
+                )
+            val (viewModel, capturedApi, _) = viewModel(api = api)
+            dispatcher.scheduler.advanceUntilIdle()
+
+            viewModel.setKcalGoal(2150.0)
+            dispatcher.scheduler.advanceTimeBy(GOALS_SAVE_DEBOUNCE_MS + 100)
+
+            assertEquals(1, viewModel.uiState.value.saveErrorTick)
+            assertTrue(viewModel.uiState.value.saveError)
+            assertEquals(0, viewModel.uiState.value.savedTick)
+
+            capturedApi.setOnUpdateGoals(null)
+            viewModel.setKcalGoal(2200.0)
+            dispatcher.scheduler.advanceTimeBy(GOALS_SAVE_DEBOUNCE_MS + 100)
+
+            assertFalse(viewModel.uiState.value.saveError)
+            assertEquals(1, viewModel.uiState.value.savedTick)
+        }
+
+    @Test
+    fun `signOut and deleteAccount clear HabitsRepository cache immediately`() =
+        runTest {
+            val samplePlan =
+                DailyPlanViewDto(
+                    date = "2026-12-14",
+                    timezone = "Europe/Berlin",
+                    completedCount = 0,
+                    skippedCount = 0,
+                    totalCount = 1,
+                    items =
+                        listOf(
+                            DailyPlanItemDto(
+                                habit =
+                                    HabitViewDto(
+                                        id = "h-1",
+                                        entryKind = "habit",
+                                        title = "Morning water",
+                                        category = "hydration",
+                                        scheduleKind = "daily",
+                                        scheduleLabel = "Daily",
+                                        source = "user",
+                                        activeFrom = "2026-12-01",
+                                    ),
+                                status = null,
+                            ),
+                        ),
+                )
+            val cacheStore = SettingsFakeHabitCacheStore()
+            val api = FakeMealsyApi(onGoals = ::echoGoals, onHabitPlan = { samplePlan })
+            val habitsRepo = HabitsRepository(api, cacheStore, Json { ignoreUnknownKeys = true })
+            val (viewModel, _, _) = viewModel(api = api, habitsRepository = habitsRepo)
+            dispatcher.scheduler.advanceUntilIdle()
+
+            habitsRepo.refreshPlan("2026-12-14")
+            assertEquals(1, habitsRepo.plansByDate.value.size)
+            assertEquals(1, cacheStore.entries.size)
+
+            viewModel.signOut()
+            dispatcher.scheduler.advanceUntilIdle()
+            assertTrue(habitsRepo.plansByDate.value.isEmpty())
+            assertTrue(cacheStore.entries.isEmpty())
+
+            // Populate again and verify deleteAccount also wipes the cache.
+            habitsRepo.refreshPlan("2026-12-14")
+            assertEquals(1, cacheStore.entries.size)
+            viewModel.setDeleteConfirmationText("DELETE")
+            viewModel.deleteAccount()
+            dispatcher.scheduler.advanceUntilIdle()
+            assertTrue(habitsRepo.plansByDate.value.isEmpty())
+            assertTrue(cacheStore.entries.isEmpty())
         }
 }

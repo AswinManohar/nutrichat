@@ -162,8 +162,7 @@ fun MealDetailScreen(
             onDismissRequest = { showCustomizeSheet = false },
             onLogged = {
                 showCustomizeSheet = false
-                showLoggedToast = true
-                onLogged()
+                viewModel.onCustomizedLogged()
             },
         )
     }
@@ -292,9 +291,24 @@ internal fun MealDetailContent(
                 MealsyButton(
                     text = stringResource(R.string.meal_detail_delete),
                     onClick = onDeleteRequested,
+                    enabled = !state.deleting,
                     style = MealsyButtonStyle.DestructiveOutline,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (state.deleteError != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text =
+                            stringResource(
+                                when (state.deleteError) {
+                                    ErrorKind.Offline -> R.string.error_offline
+                                    ErrorKind.LoadFailed -> R.string.meal_detail_error_delete
+                                },
+                            ),
+                        style = MealsyType.label,
+                        color = colors.terracotta,
+                    )
+                }
             }
             is MealDetailMode.MyMeal -> {
                 MealsyButton(

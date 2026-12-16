@@ -57,6 +57,7 @@ import app.mealsy.data.api.MealsyApi
 import app.mealsy.data.auth.SessionManager
 import app.mealsy.data.auth.SessionState
 import app.mealsy.data.repo.GoalsRepository
+import app.mealsy.data.repo.HabitsRepository
 import app.mealsy.data.repo.ProfileRefresher
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -196,6 +197,7 @@ class AppNavViewModel
         private val pushRegistrar: PushRegistrar,
         private val goalsRepository: GoalsRepository,
         private val profileRefresher: ProfileRefresher,
+        private val habitsRepository: HabitsRepository,
         val accountGate: OnboardingAccountGate = OnboardingAccountGate(),
     ) : ViewModel() {
         val sessionState: StateFlow<SessionState> = sessionManager.sessionState
@@ -210,10 +212,13 @@ class AppNavViewModel
          * Guards [checkOnboarding] against re-running for every [SessionState.SignedIn]
          * emission (e.g. a token refresh producing a new, distinct `SignedIn` value)
          * — the onboarding check should run once per sign-in, not once per emission.
-         * Reset on sign-out so a different user signing in on the same process gets
-         * a fresh check.
+         * Reset on sign-out or account switch so a different user signing in on the
+         * same process gets a fresh check.
          */
         private var onboardingChecked = false
+
+        /** Tracks the last signed-in user id so switching accounts wipes cached user data. */
+        private var lastSignedInUserId: String? = null
 
         init {
             // #49 item 4: `checkGate()` (GET /meta/app) and `observeSignIn()`
@@ -239,17 +244,35 @@ class AppNavViewModel
                 sessionState.collect { state ->
                     when (state) {
                         is SessionState.SignedIn -> {
+                            if (lastSignedInUserId != null && lastSignedInUserId != state.userId) {
+                                clearHabitsCache()
+                                onboardingChecked = false
+                                _onboardingState.value = OnboardingState.Unknown
+                            }
+                            lastSignedInUserId = state.userId
                             profileRefresher.refreshProfileFromMetadata()
                             pushRegistrar.ensureRegistered()
                             checkOnboarding()
                         }
                         SessionState.SignedOut -> {
+                            lastSignedInUserId = null
                             onboardingChecked = false
                             _onboardingState.value = OnboardingState.Unknown
+                            clearHabitsCache()
                         }
                         SessionState.Loading -> Unit
                     }
                 }
+            }
+        }
+
+        private suspend fun clearHabitsCache() {
+            try {
+                habitsRepository.clearCache()
+            } catch (exc: CancellationException) {
+                throw exc
+            } catch (_: Exception) {
+                // Best-effort cache wipe — must not break session observation.
             }
         }
 

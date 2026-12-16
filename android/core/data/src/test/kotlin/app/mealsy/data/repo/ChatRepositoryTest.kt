@@ -493,6 +493,27 @@ class ChatRepositoryTest {
         }
 
     @Test
+    fun `sendTurn rethrows IOException when pending returns minimal unpaused json`() =
+        runBlocking {
+            server.enqueue(
+                MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_START),
+            )
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody("""{"paused":false}"""),
+            )
+            val repository = buildRepository()
+
+            var threwIo = false
+            try {
+                repository.sendTurn("two eggs")
+            } catch (exc: java.io.IOException) {
+                threwIo = true
+            }
+
+            assertTrue(threwIo)
+        }
+
+    @Test
     fun `unpaused empty-item turn without the marker falls back to a quota check`() =
         runBlocking {
             server.enqueue(
@@ -770,18 +791,27 @@ class ChatRepositoryTest {
         }
 
     @Test
-    fun `submitCoachingFeedback posts rating and comment to the right path`() =
+    fun `submitCoachingFeedback posts string rating up or down and comment to the right path`() =
         runBlocking {
+            server.enqueue(MockResponse().setResponseCode(200))
             server.enqueue(MockResponse().setResponseCode(200))
             val repository = buildRepository()
 
             repository.submitCoachingFeedback("resp_1", rating = 1, comment = "helpful")
 
-            val request = server.takeRequest()
-            assertTrue(request.path?.contains("coaching/resp_1/feedback") == true)
-            val body = request.body.readUtf8()
-            assertTrue(body.contains("\"rating\":1"))
-            assertTrue(body.contains("\"comment\":\"helpful\""))
+            val upRequest = server.takeRequest()
+            assertTrue(upRequest.path?.contains("coaching/resp_1/feedback") == true)
+            val upBody = upRequest.body.readUtf8()
+            assertTrue(upBody.contains("\"rating\":\"up\""))
+            assertTrue(upBody.contains("\"comment\":\"helpful\""))
+
+            repository.submitCoachingFeedback("resp_2", rating = -1)
+
+            val downRequest = server.takeRequest()
+            assertTrue(downRequest.path?.contains("coaching/resp_2/feedback") == true)
+            val downBody = downRequest.body.readUtf8()
+            assertTrue(downBody.contains("\"rating\":\"down\""))
+            assertFalse(downBody.contains("comment"))
         }
 
     @Test
@@ -794,6 +824,7 @@ class ChatRepositoryTest {
             repository.submitCoachingFeedback("resp_1", rating = 5)
 
             val body = server.takeRequest().body.readUtf8()
+            assertTrue(body.contains("\"rating\":\"up\""))
             assertFalse(body.contains("comment"))
         }
 

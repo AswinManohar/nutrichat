@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -180,6 +182,7 @@ private fun SavedMealItem.toCustomizeIngredient(index: Int): CustomizeIngredient
                 fdcId = fdcId,
                 estimated = estimated,
                 extras = extras,
+                source = source,
             ),
         humanizedName = humanized,
         rawNameIfDifferent = foodName.takeIf { it != humanized },
@@ -192,7 +195,11 @@ internal sealed interface CustomizeUiState {
 
     data class Error(val kind: ErrorKind) : CustomizeUiState
 
-    data class Loaded(val state: CustomizeSheetState, val submitting: Boolean) : CustomizeUiState
+    data class Loaded(
+        val state: CustomizeSheetState,
+        val submitting: Boolean,
+        val submitError: ErrorKind? = null,
+    ) : CustomizeUiState
 }
 
 /**
@@ -252,14 +259,14 @@ class CustomizeSheetViewModel
         fun update(transform: (CustomizeSheetState) -> CustomizeSheetState) {
             val current = _uiState.value
             if (current is CustomizeUiState.Loaded && !current.submitting) {
-                _uiState.value = current.copy(state = transform(current.state))
+                _uiState.value = current.copy(state = transform(current.state), submitError = null)
             }
         }
 
         fun submit() {
             val current = _uiState.value as? CustomizeUiState.Loaded ?: return
             if (current.submitting) return
-            _uiState.value = current.copy(submitting = true)
+            _uiState.value = current.copy(submitting = true, submitError = null)
             viewModelScope.launch {
                 try {
                     myMealsRepository.logCustomized(
@@ -271,8 +278,10 @@ class CustomizeSheetViewModel
                     _logged.send(Unit)
                 } catch (exc: CancellationException) {
                     throw exc
+                } catch (exc: IOException) {
+                    _uiState.value = current.copy(submitting = false, submitError = ErrorKind.Offline)
                 } catch (exc: Exception) {
-                    _uiState.value = current.copy(submitting = false)
+                    _uiState.value = current.copy(submitting = false, submitError = ErrorKind.LoadFailed)
                 }
             }
         }
@@ -330,6 +339,7 @@ fun CustomizeSheet(
                 CustomizeSheetContent(
                     state = state.state,
                     submitting = state.submitting,
+                    submitError = state.submitError,
                     onMealTypeSelect = { viewModel.update { s -> s.withMealType(it) } },
                     onPortionSelect = { viewModel.update { s -> s.withPortion(it) } },
                     onQtyChange = { index, qty -> viewModel.update { s -> s.withQty(index, qty) } },
@@ -349,6 +359,7 @@ internal fun CustomizeSheetContent(
     onQtyChange: (Int, Int) -> Unit,
     onRemove: (Int) -> Unit,
     onConfirm: () -> Unit,
+    submitError: ErrorKind? = null,
 ) {
     val colors = MealsyTheme.colors
     val mealTypeLabels =
@@ -367,7 +378,13 @@ internal fun CustomizeSheetContent(
         )
     val totals = state.totals
 
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+    ) {
         Text(text = stringResource(R.string.customize_sheet_log_as), style = MealsyType.label, color = colors.muted)
         Spacer(modifier = Modifier.height(8.dp))
         SegmentedControl(
@@ -432,6 +449,21 @@ internal fun CustomizeSheetContent(
             onSelect = onPortionSelect,
             label = { portionLabels.getValue(it) },
         )
+
+        if (submitError != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text =
+                    stringResource(
+                        when (submitError) {
+                            ErrorKind.Offline -> R.string.error_offline
+                            ErrorKind.LoadFailed -> R.string.customize_sheet_error_log
+                        },
+                    ),
+                style = MealsyType.label,
+                color = colors.terracotta,
+            )
+        }
 
         Spacer(modifier = Modifier.height(20.dp))
 

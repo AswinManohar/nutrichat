@@ -13,6 +13,7 @@ import app.mealsy.data.api.toDto
 import app.mealsy.data.api.toUpdateRequestDto
 import app.mealsy.data.local.HabitCacheStore
 import app.mealsy.domain.DailyPlan
+import app.mealsy.domain.DailyPlanItem
 import app.mealsy.domain.Habit
 import app.mealsy.domain.HabitCellStateDomain
 import app.mealsy.domain.HabitDraft
@@ -145,31 +146,35 @@ class HabitsRepository
 
         /**
          * Optimistically marks [habitId] as done (`targetDone = true`) or clears
-         * its log (`targetDone = false`) for [dateIso]. Reverts both memory and
-         * local cache if the backend call fails.
+         * its log (`targetDone = false`) for [dateIso]. Reverts only [habitId]'s
+         * entry if the backend call fails, preserving concurrent sibling edits.
          */
         suspend fun toggleHabitDone(
             habitId: String,
             dateIso: String,
             targetDone: Boolean,
         ) {
-            val prevPlan = _plansByDate.value[dateIso]
-            val prevHeatmaps = _heatmaps.value
+            val prevStatus =
+                _plansByDate.value[dateIso]
+                    ?.items
+                    ?.firstOrNull { it.habit.id == habitId }
+                    ?.status
+            val prevCellState =
+                _heatmaps.value
+                    ?.firstOrNull { it.habit.id == habitId }
+                    ?.cells
+                    ?.firstOrNull { it.date == dateIso }
+                    ?.state
 
             val newStatus = if (targetDone) HabitLogStatus.Done else null
-            val updatedPlan = prevPlan?.withItemStatus(habitId, newStatus)
-            val updatedHeatmaps =
-                prevHeatmaps?.withCellUpdated(
-                    habitId = habitId,
-                    dateIso = dateIso,
-                    newState = if (targetDone) HabitCellStateDomain.Done else HabitCellStateDomain.Missed,
-                )
+            val newCellState = if (targetDone) HabitCellStateDomain.Done else HabitCellStateDomain.Missed
 
-            if (updatedPlan != null) {
-                _plansByDate.update { it + (dateIso to updatedPlan) }
+            _plansByDate.update { map ->
+                val current = map[dateIso] ?: return@update map
+                map + (dateIso to current.withItemStatus(habitId, newStatus))
             }
-            if (updatedHeatmaps != null) {
-                _heatmaps.value = updatedHeatmaps
+            _heatmaps.update { list ->
+                list?.withCellUpdated(habitId = habitId, dateIso = dateIso, newState = newCellState)
             }
 
             try {
@@ -182,41 +187,51 @@ class HabitsRepository
                 } else {
                     api.deleteHabitLog(habitId = habitId, logDate = dateIso)
                 }
-                if (updatedPlan != null) persistPlan(dateIso, updatedPlan)
-                if (updatedHeatmaps != null) persistHeatmaps(DEFAULT_HEATMAP_DAYS, updatedHeatmaps)
+                _plansByDate.value[dateIso]?.let { persistPlan(dateIso, it) }
+                _heatmaps.value?.let { persistHeatmaps(DEFAULT_HEATMAP_DAYS, it) }
             } catch (exc: CancellationException) {
-                rollbackSingleDate(dateIso, prevPlan, prevHeatmaps)
+                rollbackHabitStatus(habitId, dateIso, prevStatus, prevCellState)
                 throw exc
             } catch (exc: Exception) {
-                rollbackSingleDate(dateIso, prevPlan, prevHeatmaps)
+                rollbackHabitStatus(habitId, dateIso, prevStatus, prevCellState)
+                runCatching {
+                    _plansByDate.value[dateIso]?.let { persistPlan(dateIso, it) }
+                    _heatmaps.value?.let { persistHeatmaps(DEFAULT_HEATMAP_DAYS, it) }
+                }
                 throw exc
             }
         }
 
         /**
          * Optimistically marks [habitId] as skipped for [dateIso] without
-         * deleting the habit rule. Reverts cleanly on failure.
+         * deleting the habit rule. Reverts only [habitId]'s entry on failure.
          */
         suspend fun skipHabit(
             habitId: String,
             dateIso: String,
         ) {
-            val prevPlan = _plansByDate.value[dateIso]
-            val prevHeatmaps = _heatmaps.value
+            val prevStatus =
+                _plansByDate.value[dateIso]
+                    ?.items
+                    ?.firstOrNull { it.habit.id == habitId }
+                    ?.status
+            val prevCellState =
+                _heatmaps.value
+                    ?.firstOrNull { it.habit.id == habitId }
+                    ?.cells
+                    ?.firstOrNull { it.date == dateIso }
+                    ?.state
 
-            val updatedPlan = prevPlan?.withItemStatus(habitId, HabitLogStatus.Skipped)
-            val updatedHeatmaps =
-                prevHeatmaps?.withCellUpdated(
+            _plansByDate.update { map ->
+                val current = map[dateIso] ?: return@update map
+                map + (dateIso to current.withItemStatus(habitId, HabitLogStatus.Skipped))
+            }
+            _heatmaps.update { list ->
+                list?.withCellUpdated(
                     habitId = habitId,
                     dateIso = dateIso,
                     newState = HabitCellStateDomain.Missed,
                 )
-
-            if (updatedPlan != null) {
-                _plansByDate.update { it + (dateIso to updatedPlan) }
-            }
-            if (updatedHeatmaps != null) {
-                _heatmaps.value = updatedHeatmaps
             }
 
             try {
@@ -225,44 +240,58 @@ class HabitsRepository
                     logDate = dateIso,
                     body = HabitLogUpsertRequestDto(status = HabitLogStatus.Skipped.wireValue),
                 )
-                if (updatedPlan != null) persistPlan(dateIso, updatedPlan)
-                if (updatedHeatmaps != null) persistHeatmaps(DEFAULT_HEATMAP_DAYS, updatedHeatmaps)
+                _plansByDate.value[dateIso]?.let { persistPlan(dateIso, it) }
+                _heatmaps.value?.let { persistHeatmaps(DEFAULT_HEATMAP_DAYS, it) }
             } catch (exc: CancellationException) {
-                rollbackSingleDate(dateIso, prevPlan, prevHeatmaps)
+                rollbackHabitStatus(habitId, dateIso, prevStatus, prevCellState)
                 throw exc
             } catch (exc: Exception) {
-                rollbackSingleDate(dateIso, prevPlan, prevHeatmaps)
+                rollbackHabitStatus(habitId, dateIso, prevStatus, prevCellState)
+                runCatching {
+                    _plansByDate.value[dateIso]?.let { persistPlan(dateIso, it) }
+                    _heatmaps.value?.let { persistHeatmaps(DEFAULT_HEATMAP_DAYS, it) }
+                }
                 throw exc
             }
         }
 
         /**
          * Optimistically pauses (soft-archives) [habitId] across all cached
-         * plans and heatmaps, preserving server-side history. Reverts on error.
+         * plans and heatmaps, preserving server-side history. Reverts only
+         * [habitId] on error so concurrent edits to sibling habits survive.
          */
         suspend fun pauseHabit(habitId: String) {
-            val prevPlans = _plansByDate.value
-            val prevHeatmaps = _heatmaps.value
+            val removedPlanItems: Map<String, Pair<Int, DailyPlanItem>> =
+                _plansByDate.value.mapNotNull { (dateIso, plan) ->
+                    val idx = plan.items.indexOfFirst { it.habit.id == habitId }
+                    if (idx >= 0) dateIso to (idx to plan.items[idx]) else null
+                }.toMap()
+            val removedHeatmap: Pair<Int, HabitHeatmap>? =
+                _heatmaps.value?.let { list ->
+                    val idx = list.indexOfFirst { it.habit.id == habitId }
+                    if (idx >= 0) idx to list[idx] else null
+                }
 
-            val updatedPlans = prevPlans.mapValues { (_, plan) -> plan.withoutHabit(habitId) }
-            val updatedHeatmaps = prevHeatmaps?.filterNot { it.habit.id == habitId }
-
-            _plansByDate.value = updatedPlans
-            if (updatedHeatmaps != null) {
-                _heatmaps.value = updatedHeatmaps
+            _plansByDate.update { map ->
+                map.mapValues { (_, plan) -> plan.withoutHabit(habitId) }
+            }
+            _heatmaps.update { list ->
+                list?.filterNot { it.habit.id == habitId }
             }
 
             try {
                 api.archiveHabit(habitId)
-                updatedPlans.forEach { (dateIso, plan) -> persistPlan(dateIso, plan) }
-                if (updatedHeatmaps != null) persistHeatmaps(DEFAULT_HEATMAP_DAYS, updatedHeatmaps)
+                _plansByDate.value.forEach { (dateIso, plan) -> persistPlan(dateIso, plan) }
+                _heatmaps.value?.let { persistHeatmaps(DEFAULT_HEATMAP_DAYS, it) }
             } catch (exc: CancellationException) {
-                _plansByDate.value = prevPlans
-                _heatmaps.value = prevHeatmaps
+                rollbackPausedHabit(habitId, removedPlanItems, removedHeatmap)
                 throw exc
             } catch (exc: Exception) {
-                _plansByDate.value = prevPlans
-                _heatmaps.value = prevHeatmaps
+                rollbackPausedHabit(habitId, removedPlanItems, removedHeatmap)
+                runCatching {
+                    _plansByDate.value.forEach { (dateIso, plan) -> persistPlan(dateIso, plan) }
+                    _heatmaps.value?.let { persistHeatmaps(DEFAULT_HEATMAP_DAYS, it) }
+                }
                 throw exc
             }
         }
@@ -359,15 +388,58 @@ class HabitsRepository
             cacheStore.clearAll()
         }
 
-        private fun rollbackSingleDate(
+        private fun rollbackHabitStatus(
+            habitId: String,
             dateIso: String,
-            prevPlan: DailyPlan?,
-            prevHeatmaps: List<HabitHeatmap>?,
+            prevStatus: HabitLogStatus?,
+            prevCellState: HabitCellStateDomain?,
         ) {
             _plansByDate.update { map ->
-                if (prevPlan != null) map + (dateIso to prevPlan) else map - dateIso
+                val current = map[dateIso] ?: return@update map
+                map + (dateIso to current.withItemStatus(habitId, prevStatus))
             }
-            _heatmaps.value = prevHeatmaps
+            if (prevCellState != null) {
+                _heatmaps.update { list ->
+                    list?.withCellUpdated(habitId = habitId, dateIso = dateIso, newState = prevCellState)
+                }
+            }
+        }
+
+        private fun rollbackPausedHabit(
+            habitId: String,
+            removedPlanItems: Map<String, Pair<Int, DailyPlanItem>>,
+            removedHeatmap: Pair<Int, HabitHeatmap>?,
+        ) {
+            if (removedPlanItems.isNotEmpty()) {
+                _plansByDate.update { map ->
+                    map.mapValues { (dateIso, plan) ->
+                        val removed = removedPlanItems[dateIso] ?: return@mapValues plan
+                        if (plan.items.any { it.habit.id == habitId }) {
+                            plan
+                        } else {
+                            val restored = plan.items.toMutableList()
+                            restored.add(removed.first.coerceIn(0, restored.size), removed.second)
+                            plan.copy(
+                                items = restored,
+                                completedCount = restored.count { it.status == HabitLogStatus.Done },
+                                skippedCount = restored.count { it.status == HabitLogStatus.Skipped },
+                                totalCount = restored.size,
+                            )
+                        }
+                    }
+                }
+            }
+            if (removedHeatmap != null) {
+                _heatmaps.update { list ->
+                    if (list == null || list.any { it.habit.id == habitId }) {
+                        list
+                    } else {
+                        val restored = list.toMutableList()
+                        restored.add(removedHeatmap.first.coerceIn(0, restored.size), removedHeatmap.second)
+                        restored
+                    }
+                }
+            }
         }
 
         private suspend fun persistPlan(

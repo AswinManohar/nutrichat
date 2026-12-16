@@ -121,6 +121,7 @@ class ChatSessionStoreTest {
         val client =
             OkHttpClient.Builder()
                 .addInterceptor(AuthInterceptor(TokenProvider { "token" }))
+                .connectionPool(okhttp3.ConnectionPool(0, 1, java.util.concurrent.TimeUnit.NANOSECONDS))
                 .build()
         return Retrofit.Builder()
             .baseUrl(server.url("/"))
@@ -387,6 +388,41 @@ class ChatSessionStoreTest {
             assertEquals("Plan a morning routine", store.draftPrefill.value)
             auth.sessionState.value = SessionState.SignedOut
             assertNull(store.draftPrefill.value)
+        }
+
+    @Test
+    fun `send IOException followed by minimal unpaused pending preserves offline status and message`() =
+        runBlocking {
+            val pendingRequests = java.util.concurrent.atomic.AtomicInteger(0)
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/meals/pending") -> {
+                                pendingRequests.incrementAndGet()
+                                MockResponse().setResponseCode(200).setBody("""{"paused":false}""")
+                            }
+                            path == "/meals/log" ->
+                                MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            // attach() runs runRecovery() against {"paused": false} -> must clear offline cleanly.
+            store.attach().join()
+            assertFalse(store.offline.value)
+            assertEquals(1, pendingRequests.get())
+
+            // send() drops with IOException -> postTurn() calls pending() which returns {"paused": false} ->
+            // must rethrow IOException so offline flips true and the offline message is shown.
+            store.send("two eggs").join()
+            assertEquals(2, pendingRequests.get())
+            assertTrue(store.offline.value)
+            val lastCoach = store.messages.value.last() as ChatMsg.Coach
+            assertEquals("Couldn't reach Mealsy. Check your connection and try again.", lastCoach.text)
         }
 
     private companion object {

@@ -6,13 +6,18 @@ import app.mealsy.android.push.FcmTokenProvider
 import app.mealsy.android.push.PushRegistrar
 import app.mealsy.android.testutil.StubMealsyApi
 import app.mealsy.data.api.AppMetaResponse
+import app.mealsy.data.api.DailyPlanItemDto
+import app.mealsy.data.api.DailyPlanViewDto
 import app.mealsy.data.api.GoalsResponse
+import app.mealsy.data.api.HabitViewDto
 import app.mealsy.data.auth.AuthGateway
 import app.mealsy.data.auth.ProfileMetadata
 import app.mealsy.data.auth.SessionManager
 import app.mealsy.data.auth.SessionState
 import app.mealsy.data.error.ErrorReporter
+import app.mealsy.data.local.HabitCacheStore
 import app.mealsy.data.repo.GoalsRepository
+import app.mealsy.data.repo.HabitsRepository
 import app.mealsy.data.repo.Profile
 import app.mealsy.data.repo.ProfileRefresher
 import app.mealsy.data.repo.ProfileStore
@@ -27,6 +32,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.Json
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -64,10 +70,38 @@ private class FakeAuthGateway : AuthGateway {
 private class FakeMealsyApi(
     private val appMetaResult: (suspend () -> AppMetaResponse)? = null,
     private val goalsResult: (suspend () -> GoalsResponse)? = null,
+    private val habitPlanResult: (suspend (String?) -> DailyPlanViewDto)? = null,
 ) : StubMealsyApi() {
     override suspend fun goals(): GoalsResponse = goalsResult?.invoke() ?: error("goalsResult not configured for this test")
 
     override suspend fun appMeta(): AppMetaResponse = appMetaResult?.invoke() ?: error("appMetaResult not configured for this test")
+
+    override suspend fun habitPlan(date: String?): DailyPlanViewDto =
+        habitPlanResult?.invoke(date) ?: error("habitPlanResult not configured for this test")
+}
+
+private class InMemoryHabitCacheStore : HabitCacheStore {
+    val entries = LinkedHashMap<String, String>()
+    var clearAllCount = 0
+        private set
+
+    override suspend fun read(key: String): String? = entries[key]
+
+    override suspend fun write(
+        key: String,
+        payloadJson: String,
+    ) {
+        entries[key] = payloadJson
+    }
+
+    override suspend fun delete(key: String) {
+        entries.remove(key)
+    }
+
+    override suspend fun clearAll() {
+        clearAllCount++
+        entries.clear()
+    }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -155,6 +189,11 @@ class AppNavViewModelTest {
         errorReporter: ErrorReporter = RecordingErrorReporter(),
     ) = ProfileRefresher(authGateway, profileStore, errorReporter)
 
+    private fun habitsRepository(
+        api: FakeMealsyApi = FakeMealsyApi(),
+        cacheStore: HabitCacheStore = InMemoryHabitCacheStore(),
+    ) = HabitsRepository(api, cacheStore, Json { ignoreUnknownKeys = true })
+
     @Test
     fun `appMeta throws yields fail-open Ready`() =
         runTest {
@@ -167,6 +206,7 @@ class AppNavViewModelTest {
                     pushRegistrar(),
                     goalsRepository(),
                     profileRefresher(),
+                    habitsRepository(),
                 )
 
             viewModel.gateState.test {
@@ -194,6 +234,7 @@ class AppNavViewModelTest {
                     pushRegistrar(),
                     goalsRepository(),
                     profileRefresher(),
+                    habitsRepository(),
                 )
 
             viewModel.gateState.test {
@@ -218,6 +259,7 @@ class AppNavViewModelTest {
                     pushRegistrar(),
                     goalsRepository(),
                     profileRefresher(),
+                    habitsRepository(),
                 )
 
             viewModel.gateState.test {
@@ -241,6 +283,7 @@ class AppNavViewModelTest {
                     pushRegistrar(),
                     goalsRepository(),
                     profileRefresher(),
+                    habitsRepository(),
                 )
             atMinVm.gateState.test {
                 assertEquals(GateState.Checking, awaitItem())
@@ -259,6 +302,7 @@ class AppNavViewModelTest {
                     pushRegistrar(),
                     goalsRepository(),
                     profileRefresher(),
+                    habitsRepository(),
                 )
             aboveMinVm.gateState.test {
                 assertEquals(GateState.Checking, awaitItem())
@@ -284,6 +328,7 @@ class AppNavViewModelTest {
                     pushRegistrar(),
                     goalsRepository(goalsApi),
                     profileRefresher(authGateway),
+                    habitsRepository(),
                 )
 
             authGateway.sessionState.value = SessionState.SignedIn("user-1")
@@ -313,6 +358,7 @@ class AppNavViewModelTest {
                     pushRegistrar(),
                     goalsRepository(goalsApi),
                     profileRefresher(authGateway),
+                    habitsRepository(),
                 )
 
             authGateway.sessionState.value = SessionState.SignedIn("user-1")
@@ -334,6 +380,7 @@ class AppNavViewModelTest {
                     pushRegistrar(),
                     goalsRepository(goalsApi),
                     profileRefresher(authGateway),
+                    habitsRepository(),
                 )
 
             authGateway.sessionState.value = SessionState.SignedIn("user-1")
@@ -353,6 +400,7 @@ class AppNavViewModelTest {
                     pushRegistrar(),
                     goalsRepository(),
                     profileRefresher(),
+                    habitsRepository(),
                 )
 
             viewModel.onOnboardingComplete()
@@ -372,6 +420,7 @@ class AppNavViewModelTest {
                     pushRegistrar(),
                     goalsRepository(),
                     profileRefresher(gateway),
+                    habitsRepository(),
                 )
 
             gateway.sessionState.value = SessionState.SignedIn("user-1")
@@ -423,6 +472,7 @@ class AppNavViewModelTest {
                     pushRegistrar(),
                     goalsRepository(goalsApi),
                     profileRefresher(throwingGateway, errorReporter = errorReporter),
+                    habitsRepository(),
                 )
 
             authGateway.sessionState.value = SessionState.SignedIn("user-1")
@@ -432,6 +482,80 @@ class AppNavViewModelTest {
             assertEquals(1, errorReporter.recorded.size)
             // ...and onboardingState still resolved normally, unaffected.
             assertEquals(OnboardingState.NotNeeded, viewModel.onboardingState.value)
+        }
+
+    @Test
+    fun `sign-out and user-id switch wipe HabitsRepository in-memory flows and cache store`() =
+        runTest {
+            val cacheStore = InMemoryHabitCacheStore()
+            val samplePlan =
+                DailyPlanViewDto(
+                    date = "2026-12-14",
+                    timezone = "Europe/Berlin",
+                    completedCount = 0,
+                    skippedCount = 0,
+                    totalCount = 1,
+                    items =
+                        listOf(
+                            DailyPlanItemDto(
+                                habit =
+                                    HabitViewDto(
+                                        id = "h-1",
+                                        entryKind = "habit",
+                                        title = "Morning water",
+                                        category = "hydration",
+                                        scheduleKind = "daily",
+                                        scheduleLabel = "Daily",
+                                        source = "user",
+                                        activeFrom = "2026-12-01",
+                                    ),
+                                status = null,
+                            ),
+                        ),
+                )
+            val habitsApi = FakeMealsyApi(habitPlanResult = { samplePlan })
+            val habitsRepo = habitsRepository(habitsApi, cacheStore)
+            val authGateway = FakeAuthGateway()
+            authGateway.sessionState.value = SessionState.SignedIn("user-a")
+            AppNavViewModel(
+                FakeMealsyApi(appMetaResult = { AppMetaResponse(1, 1) }),
+                SessionManager(authGateway),
+                currentVersionCode = 5,
+                pushRegistrar(),
+                goalsRepository(
+                    FakeMealsyApi(
+                        goalsResult = {
+                            GoalsResponse(trackingMode = "goals", kcalGoal = 2000.0, proteinGoal = 100.0, fiberGoal = 30.0)
+                        },
+                    ),
+                ),
+                profileRefresher(authGateway),
+                habitsRepo,
+            )
+            advanceUntilIdle()
+
+            // Populate cache for User A.
+            habitsRepo.refreshPlan("2026-12-14")
+            assertEquals(1, habitsRepo.plansByDate.value.size)
+            assertEquals(1, cacheStore.entries.size)
+
+            // Sign-out wipes both memory and Room/cache store.
+            authGateway.sessionState.value = SessionState.SignedOut
+            advanceUntilIdle()
+            assertEquals(0, habitsRepo.plansByDate.value.size)
+            assertEquals(0, cacheStore.entries.size)
+
+            // Sign in as User A again, populate cache, then switch directly to User B.
+            authGateway.sessionState.value = SessionState.SignedIn("user-a")
+            advanceUntilIdle()
+            habitsRepo.refreshPlan("2026-12-14")
+            assertEquals(1, habitsRepo.plansByDate.value.size)
+            assertEquals(1, cacheStore.entries.size)
+
+            authGateway.sessionState.value = SessionState.SignedIn("user-b")
+            advanceUntilIdle()
+            assertEquals(0, habitsRepo.plansByDate.value.size)
+            assertEquals(0, cacheStore.entries.size)
         }
 
     /** [AuthGateway] fake that records whether [currentProfileMetadata] was invoked. */

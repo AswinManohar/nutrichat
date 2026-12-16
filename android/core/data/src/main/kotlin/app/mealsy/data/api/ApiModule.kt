@@ -34,9 +34,12 @@ object ApiModule {
 
     @Provides
     @Singleton
-    fun provideOkHttpClient(tokenProvider: TokenProvider): OkHttpClient =
+    fun provideOkHttpClient(
+        tokenProvider: TokenProvider,
+        sessionExpiredHandler: SessionExpiredHandler,
+    ): OkHttpClient =
         OkHttpClient.Builder()
-            .addInterceptor(AuthInterceptor(tokenProvider))
+            .addInterceptor(AuthInterceptor(tokenProvider, sessionExpiredHandler))
             .addInterceptor(
                 HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BASIC },
             )

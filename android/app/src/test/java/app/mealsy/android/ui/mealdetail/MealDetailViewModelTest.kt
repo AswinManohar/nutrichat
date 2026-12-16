@@ -2,6 +2,7 @@ package app.mealsy.android.ui.mealdetail
 
 import androidx.lifecycle.SavedStateHandle
 import app.mealsy.android.testutil.StubMealsyApi
+import app.mealsy.android.ui.common.ErrorKind
 import app.mealsy.data.api.GoalsResponse
 import app.mealsy.data.api.ItemDto
 import app.mealsy.data.api.LogItemsRequest
@@ -17,6 +18,7 @@ import app.mealsy.data.repo.MealsRepository
 import app.mealsy.data.repo.MyMealsRefreshSignal
 import app.mealsy.data.repo.MyMealsRepository
 import app.mealsy.data.repo.TodayRefreshSignal
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.GlobalScope
@@ -29,9 +31,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -57,6 +62,8 @@ private class FakeMealsyApi(
             message = "Logged",
         ),
 ) : StubMealsyApi() {
+    var onDeleteMealLog: (suspend (String) -> Unit)? = null
+
     val logItemsCalls = mutableListOf<LogItemsRequest>()
     val deleteMealLogCalls = mutableListOf<String>()
 
@@ -78,6 +85,7 @@ private class FakeMealsyApi(
 
     override suspend fun deleteMealLog(id: String) {
         deleteMealLogCalls += id
+        onDeleteMealLog?.invoke(id)
     }
 }
 
@@ -422,6 +430,106 @@ class MealDetailViewModelTest {
 
             assertEquals(listOf("meal_1"), api.deleteMealLogCalls)
             assertTrue(deleted)
+            job.cancel()
+        }
+
+    @Test
+    fun `USDA verified tag renders when ItemDto source is populated directly instead of extras`() =
+        runBlockingTest {
+            val usdaDirect =
+                ItemDto(
+                    foodName = "Chicken breast",
+                    qtyG = 150.0,
+                    kcal = 240.0,
+                    proteinG = 45.0,
+                    carbsG = 0.0,
+                    fatG = 5.0,
+                    fiberG = 0.0,
+                    fdcId = 171477L,
+                    estimated = false,
+                    extras = JsonObject(emptyMap()),
+                    source = "USDA",
+                )
+            val usdaLocalDirect = usdaDirect.copy(foodName = "Brown rice", source = "usda_local")
+            val loggedApi =
+                FakeMealsyApi(
+                    mealLogDetail = mealLogDetail(listOf(usdaDirect, usdaLocalDirect)),
+                    goalsResponse = goalsResponse(),
+                )
+            val loggedVm = buildViewModel(loggedApi, mapOf("mealId" to "meal_1"))
+            loggedVm.readyJob.join()
+            assertEquals(
+                MealDetailThirdTag.UsdaVerified,
+                (loggedVm.uiState.value as MealDetailUiState.Loaded).thirdTag,
+            )
+
+            val myMealApi =
+                FakeMealsyApi(
+                    myMealDetail = myMealDetail(listOf(usdaLocalDirect)),
+                    goalsResponse = goalsResponse(),
+                )
+            val myMealVm = buildViewModel(myMealApi, mapOf("id" to "saved_1"))
+            myMealVm.readyJob.join()
+            assertEquals(
+                MealDetailThirdTag.UsdaVerified,
+                (myMealVm.uiState.value as MealDetailUiState.Loaded).thirdTag,
+            )
+        }
+
+    @Test
+    fun `delete guards against concurrent double-taps and surfaces error on failure`() =
+        runBlockingTest {
+            val gate = CompletableDeferred<Unit>()
+            val api =
+                FakeMealsyApi(
+                    mealLogDetail = mealLogDetail(listOf(usdaItem())),
+                    goalsResponse = goalsResponse(),
+                )
+            api.onDeleteMealLog = {
+                gate.await()
+                throw IOException("offline")
+            }
+            val vm = buildViewModel(api, mapOf("mealId" to "meal_1"))
+            vm.readyJob.join()
+
+            vm.delete()
+            assertTrue((vm.uiState.value as MealDetailUiState.Loaded).deleting)
+            // Second tap while in flight must be ignored.
+            vm.delete()
+            assertEquals(1, api.deleteMealLogCalls.size)
+
+            gate.complete(Unit)
+            val afterFail = vm.uiState.value as MealDetailUiState.Loaded
+            assertFalse(afterFail.deleting)
+            assertEquals(ErrorKind.Offline, afterFail.deleteError)
+
+            // Retry after failure can now succeed and clears error.
+            api.onDeleteMealLog = null
+            vm.delete()
+            assertEquals(2, api.deleteMealLogCalls.size)
+            assertNull((vm.uiState.value as MealDetailUiState.Loaded).deleteError)
+        }
+
+    @Test
+    fun `onCustomizedLogged emits Logged event for delayed toast path`() =
+        runBlockingTest {
+            val api =
+                FakeMealsyApi(
+                    myMealDetail = myMealDetail(listOf(usdaItem())),
+                    goalsResponse = goalsResponse(),
+                )
+            val vm = buildViewModel(api, mapOf("id" to "saved_1"))
+            vm.readyJob.join()
+
+            var logged = false
+            val job =
+                GlobalScope.launch(Dispatchers.Unconfined) {
+                    vm.events.collect { event -> if (event is MealDetailEvent.Logged) logged = true }
+                }
+
+            vm.onCustomizedLogged()
+
+            assertTrue(logged)
             job.cancel()
         }
 }

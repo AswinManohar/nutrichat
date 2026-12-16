@@ -40,6 +40,7 @@ data class SavedMealItem(
     val fdcId: Long,
     val estimated: Boolean,
     val extras: JsonObject,
+    val source: String? = null,
 )
 
 /**
@@ -183,4 +184,5 @@ private fun ItemDto.toSavedMealItem(): SavedMealItem =
         fdcId = fdcId,
         estimated = estimated,
         extras = extras,
+        source = source,
     )
