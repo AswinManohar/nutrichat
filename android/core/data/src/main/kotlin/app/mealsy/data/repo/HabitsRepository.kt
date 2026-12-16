@@ -22,16 +22,22 @@ import app.mealsy.domain.HabitLogStatus
 import app.mealsy.domain.HabitUpdateDraft
 import app.mealsy.domain.Routine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -67,30 +73,82 @@ class HabitsRepository
         val routines: StateFlow<List<Routine>> = _routines.asStateFlow()
 
         /**
+         * Monotonic generation incremented whenever the cache is cleared or
+         * rebound to a different user. Every async read/refresh/mutation captures
+         * the epoch before suspending on I/O and drops its write if the epoch
+         * moved, so an in-flight User A call can never repopulate after sign-out.
+         */
+        private val cacheEpoch = AtomicLong(0L)
+
+        /** Serializes all memory/Room cache reads, writes, clears, and user-owner transitions. */
+        private val cacheMutex = Mutex()
+
+        /** Per-habit mutex serializing overlapping mutations on the same `habitId`. */
+        private val habitMutexes = ConcurrentHashMap<String, Mutex>()
+
+        /** Currently bound user id (guarded by [cacheMutex]); `null` when signed out or unbound. */
+        private var boundUserId: String? = null
+
+        private fun mutexForHabit(habitId: String): Mutex = habitMutexes.computeIfAbsent(habitId) { Mutex() }
+
+        /**
+         * Binds the cache to [userId] on sign-in / cold launch. If the Room
+         * `cache_owner` entry does not match [userId] (for example, a process
+         * crash during a previous user's sign-out or a direct account switch),
+         * wipes both in-memory flows and Room `habit_cache` before recording
+         * [userId] as the owner.
+         */
+        suspend fun bindUser(userId: String) {
+            cacheMutex.withLock {
+                val diskOwner = cacheStore.read(CACHE_OWNER_KEY)
+                if (boundUserId != userId || diskOwner != userId) {
+                    cacheEpoch.incrementAndGet()
+                    _plansByDate.value = emptyMap()
+                    _heatmaps.value = null
+                    _routines.value = emptyList()
+                    if (diskOwner != userId) {
+                        cacheStore.clearAll()
+                        cacheStore.write(CACHE_OWNER_KEY, userId)
+                    }
+                    boundUserId = userId
+                }
+            }
+        }
+
+        /**
          * Returns the cached [DailyPlan] for [dateIso] from memory or Room,
          * populating [plansByDate] if warmed from disk.
          */
         suspend fun loadCachedPlan(dateIso: String): DailyPlan? {
-            _plansByDate.value[dateIso]?.let { return it }
-            val raw = cacheStore.read(planCacheKey(dateIso)) ?: return null
-            val decoded =
-                runCatching { json.decodeFromString<DailyPlanViewDto>(raw).toDomain() }
-                    .getOrNull()
-                    ?: run {
-                        cacheStore.delete(planCacheKey(dateIso))
-                        return null
-                    }
-            _plansByDate.update { current ->
-                if (current.containsKey(dateIso)) current else current + (dateIso to decoded)
+            val epoch = cacheEpoch.get()
+            return cacheMutex.withLock {
+                if (cacheEpoch.get() != epoch) return@withLock null
+                _plansByDate.value[dateIso]?.let { return@withLock it }
+                if (!ensureDiskOwnerMatchesLocked()) return@withLock null
+                val raw = cacheStore.read(planCacheKey(dateIso)) ?: return@withLock null
+                val decoded =
+                    runCatching { json.decodeFromString<DailyPlanViewDto>(raw).toDomain() }
+                        .getOrNull()
+                        ?: run {
+                            cacheStore.delete(planCacheKey(dateIso))
+                            return@withLock null
+                        }
+                _plansByDate.update { current ->
+                    if (current.containsKey(dateIso)) current else current + (dateIso to decoded)
+                }
+                decoded
             }
-            return decoded
         }
 
         /** Fetches the authoritative [DailyPlan] for [dateIso] and updates both memory and Room. */
         suspend fun refreshPlan(dateIso: String): DailyPlan {
+            val epoch = cacheEpoch.get()
             val fresh = api.habitPlan(date = dateIso).toDomain()
-            _plansByDate.update { it + (dateIso to fresh) }
-            persistPlan(dateIso, fresh)
+            cacheMutex.withLock {
+                if (cacheEpoch.get() != epoch) return@withLock
+                _plansByDate.update { it + (dateIso to fresh) }
+                persistPlanLocked(dateIso, fresh)
+            }
             return fresh
         }
 
@@ -99,25 +157,34 @@ class HabitsRepository
          * [heatmaps] if warmed from disk.
          */
         suspend fun loadCachedHeatmaps(days: Int = DEFAULT_HEATMAP_DAYS): List<HabitHeatmap>? {
-            _heatmaps.value?.let { return it }
-            val raw = cacheStore.read(heatmapCacheKey(days)) ?: return null
-            val decoded =
-                runCatching {
-                    json.decodeFromString<HabitHeatmapResponseDto>(raw).habits.map { it.toDomain() }
-                }.getOrNull()
-                    ?: run {
-                        cacheStore.delete(heatmapCacheKey(days))
-                        return null
-                    }
-            _heatmaps.update { current -> current ?: decoded }
-            return decoded
+            val epoch = cacheEpoch.get()
+            return cacheMutex.withLock {
+                if (cacheEpoch.get() != epoch) return@withLock null
+                _heatmaps.value?.let { return@withLock it }
+                if (!ensureDiskOwnerMatchesLocked()) return@withLock null
+                val raw = cacheStore.read(heatmapCacheKey(days)) ?: return@withLock null
+                val decoded =
+                    runCatching {
+                        json.decodeFromString<HabitHeatmapResponseDto>(raw).habits.map { it.toDomain() }
+                    }.getOrNull()
+                        ?: run {
+                            cacheStore.delete(heatmapCacheKey(days))
+                            return@withLock null
+                        }
+                _heatmaps.update { current -> current ?: decoded }
+                decoded
+            }
         }
 
         /** Fetches authoritative habit heatmaps for the last [days] days and updates cache. */
         suspend fun refreshHeatmaps(days: Int = DEFAULT_HEATMAP_DAYS): List<HabitHeatmap> {
+            val epoch = cacheEpoch.get()
             val fresh = api.habitsHeatmap(days = days).habits.map { it.toDomain() }
-            _heatmaps.value = fresh
-            persistHeatmaps(days, fresh)
+            cacheMutex.withLock {
+                if (cacheEpoch.get() != epoch) return@withLock
+                _heatmaps.value = fresh
+                persistHeatmapsLocked(days, fresh)
+            }
             return fresh
         }
 
@@ -146,153 +213,186 @@ class HabitsRepository
 
         /**
          * Optimistically marks [habitId] as done (`targetDone = true`) or clears
-         * its log (`targetDone = false`) for [dateIso]. Reverts only [habitId]'s
-         * entry if the backend call fails, preserving concurrent sibling edits.
+         * its log (`targetDone = false`) for [dateIso]. Serialized per [habitId]
+         * so rapid double-taps cannot corrupt rollback state, while sibling
+         * habits run concurrently and Room persistence is serialized under
+         * [cacheMutex].
          */
         suspend fun toggleHabitDone(
             habitId: String,
             dateIso: String,
             targetDone: Boolean,
         ) {
-            val prevStatus =
-                _plansByDate.value[dateIso]
-                    ?.items
-                    ?.firstOrNull { it.habit.id == habitId }
-                    ?.status
-            val prevCellState =
-                _heatmaps.value
-                    ?.firstOrNull { it.habit.id == habitId }
-                    ?.cells
-                    ?.firstOrNull { it.date == dateIso }
-                    ?.state
+            val epoch = cacheEpoch.get()
+            mutexForHabit(habitId).withLock {
+                val newStatus = if (targetDone) HabitLogStatus.Done else null
+                val newCellState = if (targetDone) HabitCellStateDomain.Done else HabitCellStateDomain.Missed
+                var prevStatus: HabitLogStatus? = null
+                var prevCellState: HabitCellStateDomain? = null
+                var stale = false
 
-            val newStatus = if (targetDone) HabitLogStatus.Done else null
-            val newCellState = if (targetDone) HabitCellStateDomain.Done else HabitCellStateDomain.Missed
-
-            _plansByDate.update { map ->
-                val current = map[dateIso] ?: return@update map
-                map + (dateIso to current.withItemStatus(habitId, newStatus))
-            }
-            _heatmaps.update { list ->
-                list?.withCellUpdated(habitId = habitId, dateIso = dateIso, newState = newCellState)
-            }
-
-            try {
-                if (targetDone) {
-                    api.upsertHabitLog(
-                        habitId = habitId,
-                        logDate = dateIso,
-                        body = HabitLogUpsertRequestDto(status = HabitLogStatus.Done.wireValue),
-                    )
-                } else {
-                    api.deleteHabitLog(habitId = habitId, logDate = dateIso)
+                cacheMutex.withLock {
+                    if (cacheEpoch.get() != epoch) {
+                        stale = true
+                        return@withLock
+                    }
+                    prevStatus =
+                        _plansByDate.value[dateIso]
+                            ?.items
+                            ?.firstOrNull { it.habit.id == habitId }
+                            ?.status
+                    prevCellState =
+                        _heatmaps.value
+                            ?.firstOrNull { it.habit.id == habitId }
+                            ?.cells
+                            ?.firstOrNull { it.date == dateIso }
+                            ?.state
+                    _plansByDate.update { map ->
+                        val current = map[dateIso] ?: return@update map
+                        map + (dateIso to current.withItemStatus(habitId, newStatus))
+                    }
+                    _heatmaps.update { list ->
+                        list?.withCellUpdated(habitId = habitId, dateIso = dateIso, newState = newCellState)
+                    }
                 }
-                _plansByDate.value[dateIso]?.let { persistPlan(dateIso, it) }
-                _heatmaps.value?.let { persistHeatmaps(DEFAULT_HEATMAP_DAYS, it) }
-            } catch (exc: CancellationException) {
-                rollbackHabitStatus(habitId, dateIso, prevStatus, prevCellState)
-                throw exc
-            } catch (exc: Exception) {
-                rollbackHabitStatus(habitId, dateIso, prevStatus, prevCellState)
-                runCatching {
-                    _plansByDate.value[dateIso]?.let { persistPlan(dateIso, it) }
-                    _heatmaps.value?.let { persistHeatmaps(DEFAULT_HEATMAP_DAYS, it) }
+                if (stale) return
+
+                try {
+                    if (targetDone) {
+                        api.upsertHabitLog(
+                            habitId = habitId,
+                            logDate = dateIso,
+                            body = HabitLogUpsertRequestDto(status = HabitLogStatus.Done.wireValue),
+                        )
+                    } else {
+                        api.deleteHabitLog(habitId = habitId, logDate = dateIso)
+                    }
+                    persistLiveDateAndHeatmaps(dateIso, epoch)
+                } catch (exc: CancellationException) {
+                    withContext(NonCancellable) {
+                        rollbackHabitStatusAndPersist(habitId, dateIso, prevStatus, prevCellState, epoch)
+                    }
+                    throw exc
+                } catch (exc: Exception) {
+                    rollbackHabitStatusAndPersist(habitId, dateIso, prevStatus, prevCellState, epoch)
+                    throw exc
                 }
-                throw exc
             }
         }
 
         /**
          * Optimistically marks [habitId] as skipped for [dateIso] without
-         * deleting the habit rule. Reverts only [habitId]'s entry on failure.
+         * deleting the habit rule. Serialized per [habitId] and reverts only
+         * [habitId]'s entry on failure or cancellation.
          */
         suspend fun skipHabit(
             habitId: String,
             dateIso: String,
         ) {
-            val prevStatus =
-                _plansByDate.value[dateIso]
-                    ?.items
-                    ?.firstOrNull { it.habit.id == habitId }
-                    ?.status
-            val prevCellState =
-                _heatmaps.value
-                    ?.firstOrNull { it.habit.id == habitId }
-                    ?.cells
-                    ?.firstOrNull { it.date == dateIso }
-                    ?.state
+            val epoch = cacheEpoch.get()
+            mutexForHabit(habitId).withLock {
+                var prevStatus: HabitLogStatus? = null
+                var prevCellState: HabitCellStateDomain? = null
+                var stale = false
 
-            _plansByDate.update { map ->
-                val current = map[dateIso] ?: return@update map
-                map + (dateIso to current.withItemStatus(habitId, HabitLogStatus.Skipped))
-            }
-            _heatmaps.update { list ->
-                list?.withCellUpdated(
-                    habitId = habitId,
-                    dateIso = dateIso,
-                    newState = HabitCellStateDomain.Missed,
-                )
-            }
-
-            try {
-                api.upsertHabitLog(
-                    habitId = habitId,
-                    logDate = dateIso,
-                    body = HabitLogUpsertRequestDto(status = HabitLogStatus.Skipped.wireValue),
-                )
-                _plansByDate.value[dateIso]?.let { persistPlan(dateIso, it) }
-                _heatmaps.value?.let { persistHeatmaps(DEFAULT_HEATMAP_DAYS, it) }
-            } catch (exc: CancellationException) {
-                rollbackHabitStatus(habitId, dateIso, prevStatus, prevCellState)
-                throw exc
-            } catch (exc: Exception) {
-                rollbackHabitStatus(habitId, dateIso, prevStatus, prevCellState)
-                runCatching {
-                    _plansByDate.value[dateIso]?.let { persistPlan(dateIso, it) }
-                    _heatmaps.value?.let { persistHeatmaps(DEFAULT_HEATMAP_DAYS, it) }
+                cacheMutex.withLock {
+                    if (cacheEpoch.get() != epoch) {
+                        stale = true
+                        return@withLock
+                    }
+                    prevStatus =
+                        _plansByDate.value[dateIso]
+                            ?.items
+                            ?.firstOrNull { it.habit.id == habitId }
+                            ?.status
+                    prevCellState =
+                        _heatmaps.value
+                            ?.firstOrNull { it.habit.id == habitId }
+                            ?.cells
+                            ?.firstOrNull { it.date == dateIso }
+                            ?.state
+                    _plansByDate.update { map ->
+                        val current = map[dateIso] ?: return@update map
+                        map + (dateIso to current.withItemStatus(habitId, HabitLogStatus.Skipped))
+                    }
+                    _heatmaps.update { list ->
+                        list?.withCellUpdated(
+                            habitId = habitId,
+                            dateIso = dateIso,
+                            newState = HabitCellStateDomain.Missed,
+                        )
+                    }
                 }
-                throw exc
+                if (stale) return
+
+                try {
+                    api.upsertHabitLog(
+                        habitId = habitId,
+                        logDate = dateIso,
+                        body = HabitLogUpsertRequestDto(status = HabitLogStatus.Skipped.wireValue),
+                    )
+                    persistLiveDateAndHeatmaps(dateIso, epoch)
+                } catch (exc: CancellationException) {
+                    withContext(NonCancellable) {
+                        rollbackHabitStatusAndPersist(habitId, dateIso, prevStatus, prevCellState, epoch)
+                    }
+                    throw exc
+                } catch (exc: Exception) {
+                    rollbackHabitStatusAndPersist(habitId, dateIso, prevStatus, prevCellState, epoch)
+                    throw exc
+                }
             }
         }
 
         /**
          * Optimistically pauses (soft-archives) [habitId] across all cached
          * plans and heatmaps, preserving server-side history. Reverts only
-         * [habitId] on error so concurrent edits to sibling habits survive.
+         * [habitId] on error or cancellation so concurrent edits to sibling
+         * habits survive.
          */
         suspend fun pauseHabit(habitId: String) {
-            val removedPlanItems: Map<String, Pair<Int, DailyPlanItem>> =
-                _plansByDate.value.mapNotNull { (dateIso, plan) ->
-                    val idx = plan.items.indexOfFirst { it.habit.id == habitId }
-                    if (idx >= 0) dateIso to (idx to plan.items[idx]) else null
-                }.toMap()
-            val removedHeatmap: Pair<Int, HabitHeatmap>? =
-                _heatmaps.value?.let { list ->
-                    val idx = list.indexOfFirst { it.habit.id == habitId }
-                    if (idx >= 0) idx to list[idx] else null
-                }
+            val epoch = cacheEpoch.get()
+            mutexForHabit(habitId).withLock {
+                var removedPlanItems: Map<String, Pair<Int, DailyPlanItem>> = emptyMap()
+                var removedHeatmap: Pair<Int, HabitHeatmap>? = null
+                var stale = false
 
-            _plansByDate.update { map ->
-                map.mapValues { (_, plan) -> plan.withoutHabit(habitId) }
-            }
-            _heatmaps.update { list ->
-                list?.filterNot { it.habit.id == habitId }
-            }
-
-            try {
-                api.archiveHabit(habitId)
-                _plansByDate.value.forEach { (dateIso, plan) -> persistPlan(dateIso, plan) }
-                _heatmaps.value?.let { persistHeatmaps(DEFAULT_HEATMAP_DAYS, it) }
-            } catch (exc: CancellationException) {
-                rollbackPausedHabit(habitId, removedPlanItems, removedHeatmap)
-                throw exc
-            } catch (exc: Exception) {
-                rollbackPausedHabit(habitId, removedPlanItems, removedHeatmap)
-                runCatching {
-                    _plansByDate.value.forEach { (dateIso, plan) -> persistPlan(dateIso, plan) }
-                    _heatmaps.value?.let { persistHeatmaps(DEFAULT_HEATMAP_DAYS, it) }
+                cacheMutex.withLock {
+                    if (cacheEpoch.get() != epoch) {
+                        stale = true
+                        return@withLock
+                    }
+                    removedPlanItems =
+                        _plansByDate.value.mapNotNull { (dateIso, plan) ->
+                            val idx = plan.items.indexOfFirst { it.habit.id == habitId }
+                            if (idx >= 0) dateIso to (idx to plan.items[idx]) else null
+                        }.toMap()
+                    removedHeatmap =
+                        _heatmaps.value?.let { list ->
+                            val idx = list.indexOfFirst { it.habit.id == habitId }
+                            if (idx >= 0) idx to list[idx] else null
+                        }
+                    _plansByDate.update { map ->
+                        map.mapValues { (_, plan) -> plan.withoutHabit(habitId) }
+                    }
+                    _heatmaps.update { list ->
+                        list?.filterNot { it.habit.id == habitId }
+                    }
                 }
-                throw exc
+                if (stale) return
+
+                try {
+                    api.archiveHabit(habitId)
+                    persistAllLivePlansAndHeatmaps(epoch)
+                } catch (exc: CancellationException) {
+                    withContext(NonCancellable) {
+                        rollbackPausedHabitAndPersist(habitId, removedPlanItems, removedHeatmap, epoch)
+                    }
+                    throw exc
+                } catch (exc: Exception) {
+                    rollbackPausedHabitAndPersist(habitId, removedPlanItems, removedHeatmap, epoch)
+                    throw exc
+                }
             }
         }
 
@@ -306,42 +406,52 @@ class HabitsRepository
         suspend fun updateHabit(
             habitId: String,
             draft: HabitUpdateDraft,
-        ): Habit {
-            val updated = api.updateHabit(habitId, draft.toUpdateRequestDto()).toDomain()
-            _plansByDate.update { map ->
-                map.mapValues { (_, plan) ->
-                    if (plan.items.any { it.habit.id == habitId }) {
-                        plan.copy(
-                            items =
-                                plan.items.map { item ->
-                                    if (item.habit.id == habitId) item.copy(habit = updated) else item
-                                },
-                        )
-                    } else {
-                        plan
+        ): Habit =
+            mutexForHabit(habitId).withLock {
+                val epoch = cacheEpoch.get()
+                val updated = api.updateHabit(habitId, draft.toUpdateRequestDto()).toDomain()
+                cacheMutex.withLock {
+                    if (cacheEpoch.get() != epoch) return@withLock
+                    _plansByDate.update { map ->
+                        map.mapValues { (_, plan) ->
+                            if (plan.items.any { it.habit.id == habitId }) {
+                                plan.copy(
+                                    items =
+                                        plan.items.map { item ->
+                                            if (item.habit.id == habitId) item.copy(habit = updated) else item
+                                        },
+                                )
+                            } else {
+                                plan
+                            }
+                        }
                     }
+                    _heatmaps.update { list ->
+                        list?.map { hm ->
+                            if (hm.habit.id == habitId) hm.copy(habit = updated) else hm
+                        }
+                    }
+                    _plansByDate.value.forEach { (dateIso, plan) -> persistPlanLocked(dateIso, plan) }
+                    _heatmaps.value?.let { persistHeatmapsLocked(DEFAULT_HEATMAP_DAYS, it) }
                 }
+                updated
             }
-            _heatmaps.update { list ->
-                list?.map { hm ->
-                    if (hm.habit.id == habitId) hm.copy(habit = updated) else hm
-                }
-            }
-            _plansByDate.value.forEach { (dateIso, plan) -> persistPlan(dateIso, plan) }
-            _heatmaps.value?.let { persistHeatmaps(DEFAULT_HEATMAP_DAYS, it) }
-            return updated
-        }
 
         /** Lists active routines from the backend and updates the local cache. */
         suspend fun refreshRoutines(includeArchived: Boolean = false): List<Routine> {
+            val epoch = cacheEpoch.get()
             val fresh = api.listRoutines(includeArchived = includeArchived)
             val domain = fresh.map { it.toDomain() }
             if (!includeArchived) {
-                _routines.value = domain
-                cacheStore.write(
-                    ROUTINES_CACHE_KEY,
-                    json.encodeToString(ListSerializer(RoutineViewDto.serializer()), fresh),
-                )
+                cacheMutex.withLock {
+                    if (cacheEpoch.get() != epoch) return@withLock
+                    _routines.value = domain
+                    boundUserId?.let { cacheStore.write(CACHE_OWNER_KEY, it) }
+                    cacheStore.write(
+                        ROUTINES_CACHE_KEY,
+                        json.encodeToString(ListSerializer(RoutineViewDto.serializer()), fresh),
+                    )
+                }
             }
             return domain
         }
@@ -352,8 +462,13 @@ class HabitsRepository
             icon: String? = null,
             sortOrder: Int = 0,
         ): Routine {
+            val epoch = cacheEpoch.get()
             val created = api.createRoutine(RoutineCreateRequestDto(name, icon, sortOrder)).toDomain()
-            _routines.update { it + created }
+            cacheMutex.withLock {
+                if (cacheEpoch.get() == epoch) {
+                    _routines.update { it + created }
+                }
+            }
             return created
         }
 
@@ -365,94 +480,151 @@ class HabitsRepository
             sortOrder: Int? = null,
             archived: Boolean? = null,
         ): Routine {
+            val epoch = cacheEpoch.get()
             val updated =
                 api.updateRoutine(
                     routineId,
                     RoutineUpdateRequestDto(name, icon, sortOrder, archived),
                 ).toDomain()
-            _routines.update { current ->
-                if (archived == true) {
-                    current.filterNot { it.id == routineId }
-                } else {
-                    current.map { if (it.id == routineId) updated else it }
+            cacheMutex.withLock {
+                if (cacheEpoch.get() == epoch) {
+                    _routines.update { current ->
+                        if (archived == true) {
+                            current.filterNot { it.id == routineId }
+                        } else {
+                            current.map { if (it.id == routineId) updated else it }
+                        }
+                    }
                 }
             }
             return updated
         }
 
-        /** Clears in-memory and Room caches (e.g. on sign-out). */
+        /** Clears in-memory and Room caches (e.g. on sign-out) and advances [cacheEpoch]. */
         suspend fun clearCache() {
-            _plansByDate.value = emptyMap()
-            _heatmaps.value = null
-            _routines.value = emptyList()
-            cacheStore.clearAll()
+            cacheEpoch.incrementAndGet()
+            cacheMutex.withLock {
+                boundUserId = null
+                _plansByDate.value = emptyMap()
+                _heatmaps.value = null
+                _routines.value = emptyList()
+                cacheStore.clearAll()
+            }
         }
 
-        private fun rollbackHabitStatus(
+        private suspend fun ensureDiskOwnerMatchesLocked(): Boolean {
+            val owner = boundUserId ?: return true
+            val diskOwner = cacheStore.read(CACHE_OWNER_KEY)
+            if (diskOwner != owner) {
+                cacheStore.clearAll()
+                cacheStore.write(CACHE_OWNER_KEY, owner)
+                return false
+            }
+            return true
+        }
+
+        private suspend fun persistLiveDateAndHeatmaps(
+            dateIso: String,
+            expectedEpoch: Long,
+        ) {
+            cacheMutex.withLock {
+                if (cacheEpoch.get() != expectedEpoch) return
+                _plansByDate.value[dateIso]?.let { persistPlanLocked(dateIso, it) }
+                _heatmaps.value?.let { persistHeatmapsLocked(DEFAULT_HEATMAP_DAYS, it) }
+            }
+        }
+
+        private suspend fun persistAllLivePlansAndHeatmaps(expectedEpoch: Long) {
+            cacheMutex.withLock {
+                if (cacheEpoch.get() != expectedEpoch) return
+                _plansByDate.value.forEach { (dateIso, plan) -> persistPlanLocked(dateIso, plan) }
+                _heatmaps.value?.let { persistHeatmapsLocked(DEFAULT_HEATMAP_DAYS, it) }
+            }
+        }
+
+        private suspend fun rollbackHabitStatusAndPersist(
             habitId: String,
             dateIso: String,
             prevStatus: HabitLogStatus?,
             prevCellState: HabitCellStateDomain?,
+            expectedEpoch: Long,
         ) {
-            _plansByDate.update { map ->
-                val current = map[dateIso] ?: return@update map
-                map + (dateIso to current.withItemStatus(habitId, prevStatus))
-            }
-            if (prevCellState != null) {
-                _heatmaps.update { list ->
-                    list?.withCellUpdated(habitId = habitId, dateIso = dateIso, newState = prevCellState)
+            cacheMutex.withLock {
+                if (cacheEpoch.get() != expectedEpoch) return
+                _plansByDate.update { map ->
+                    val current = map[dateIso] ?: return@update map
+                    map + (dateIso to current.withItemStatus(habitId, prevStatus))
+                }
+                if (prevCellState != null) {
+                    _heatmaps.update { list ->
+                        list?.withCellUpdated(habitId = habitId, dateIso = dateIso, newState = prevCellState)
+                    }
+                }
+                runCatching {
+                    _plansByDate.value[dateIso]?.let { persistPlanLocked(dateIso, it) }
+                    _heatmaps.value?.let { persistHeatmapsLocked(DEFAULT_HEATMAP_DAYS, it) }
                 }
             }
         }
 
-        private fun rollbackPausedHabit(
+        private suspend fun rollbackPausedHabitAndPersist(
             habitId: String,
             removedPlanItems: Map<String, Pair<Int, DailyPlanItem>>,
             removedHeatmap: Pair<Int, HabitHeatmap>?,
+            expectedEpoch: Long,
         ) {
-            if (removedPlanItems.isNotEmpty()) {
-                _plansByDate.update { map ->
-                    map.mapValues { (dateIso, plan) ->
-                        val removed = removedPlanItems[dateIso] ?: return@mapValues plan
-                        if (plan.items.any { it.habit.id == habitId }) {
-                            plan
-                        } else {
-                            val restored = plan.items.toMutableList()
-                            restored.add(removed.first.coerceIn(0, restored.size), removed.second)
-                            plan.copy(
-                                items = restored,
-                                completedCount = restored.count { it.status == HabitLogStatus.Done },
-                                skippedCount = restored.count { it.status == HabitLogStatus.Skipped },
-                                totalCount = restored.size,
-                            )
+            cacheMutex.withLock {
+                if (cacheEpoch.get() != expectedEpoch) return
+                if (removedPlanItems.isNotEmpty()) {
+                    _plansByDate.update { map ->
+                        map.mapValues { (dateIso, plan) ->
+                            val removed = removedPlanItems[dateIso] ?: return@mapValues plan
+                            if (plan.items.any { it.habit.id == habitId }) {
+                                plan
+                            } else {
+                                val restored = plan.items.toMutableList()
+                                restored.add(removed.first.coerceIn(0, restored.size), removed.second)
+                                plan.copy(
+                                    items = restored,
+                                    completedCount = restored.count { it.status == HabitLogStatus.Done },
+                                    skippedCount = restored.count { it.status == HabitLogStatus.Skipped },
+                                    totalCount = restored.size,
+                                )
+                            }
                         }
                     }
                 }
-            }
-            if (removedHeatmap != null) {
-                _heatmaps.update { list ->
-                    if (list == null || list.any { it.habit.id == habitId }) {
-                        list
-                    } else {
-                        val restored = list.toMutableList()
-                        restored.add(removedHeatmap.first.coerceIn(0, restored.size), removedHeatmap.second)
-                        restored
+                if (removedHeatmap != null) {
+                    _heatmaps.update { list ->
+                        if (list == null || list.any { it.habit.id == habitId }) {
+                            list
+                        } else {
+                            val restored = list.toMutableList()
+                            restored.add(removedHeatmap.first.coerceIn(0, restored.size), removedHeatmap.second)
+                            restored
+                        }
                     }
+                }
+                runCatching {
+                    _plansByDate.value.forEach { (dateIso, plan) -> persistPlanLocked(dateIso, plan) }
+                    _heatmaps.value?.let { persistHeatmapsLocked(DEFAULT_HEATMAP_DAYS, it) }
                 }
             }
         }
 
-        private suspend fun persistPlan(
+        private suspend fun persistPlanLocked(
             dateIso: String,
             plan: DailyPlan,
         ) {
+            boundUserId?.let { cacheStore.write(CACHE_OWNER_KEY, it) }
             cacheStore.write(planCacheKey(dateIso), json.encodeToString(plan.toDto()))
         }
 
-        private suspend fun persistHeatmaps(
+        private suspend fun persistHeatmapsLocked(
             days: Int,
             heatmaps: List<HabitHeatmap>,
         ) {
+            boundUserId?.let { cacheStore.write(CACHE_OWNER_KEY, it) }
             val envelope = HabitHeatmapResponseDto(habits = heatmaps.map { it.toDto() })
             cacheStore.write(heatmapCacheKey(days), json.encodeToString(envelope))
         }
@@ -460,6 +632,7 @@ class HabitsRepository
         companion object {
             const val DEFAULT_HEATMAP_DAYS = 42
             private const val ROUTINES_CACHE_KEY = "routines"
+            internal const val CACHE_OWNER_KEY = "cache_owner"
 
             internal fun planCacheKey(dateIso: String): String = "plan:$dateIso"
 

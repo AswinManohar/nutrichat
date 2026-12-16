@@ -537,7 +537,8 @@ class AppNavViewModelTest {
             // Populate cache for User A.
             habitsRepo.refreshPlan("2026-12-14")
             assertEquals(1, habitsRepo.plansByDate.value.size)
-            assertEquals(1, cacheStore.entries.size)
+            assertEquals("user-a", cacheStore.entries["cache_owner"])
+            assertEquals(true, cacheStore.entries.containsKey("plan:2026-12-14"))
 
             // Sign-out wipes both memory and Room/cache store.
             authGateway.sessionState.value = SessionState.SignedOut
@@ -550,12 +551,45 @@ class AppNavViewModelTest {
             advanceUntilIdle()
             habitsRepo.refreshPlan("2026-12-14")
             assertEquals(1, habitsRepo.plansByDate.value.size)
-            assertEquals(1, cacheStore.entries.size)
+            assertEquals(true, cacheStore.entries.containsKey("plan:2026-12-14"))
 
             authGateway.sessionState.value = SessionState.SignedIn("user-b")
             advanceUntilIdle()
             assertEquals(0, habitsRepo.plansByDate.value.size)
-            assertEquals(0, cacheStore.entries.size)
+            assertEquals("user-b", cacheStore.entries["cache_owner"])
+            assertEquals(false, cacheStore.entries.containsKey("plan:2026-12-14"))
+        }
+
+    @Test
+    fun `cold launch as User B wipes leftover Room cache owned by User A`() =
+        runTest {
+            val cacheStore = InMemoryHabitCacheStore()
+            cacheStore.entries["cache_owner"] = "user-a"
+            cacheStore.entries["plan:2026-12-14"] = """{"stale":"user-a-data"}"""
+            val habitsRepo = habitsRepository(FakeMealsyApi(), cacheStore)
+            val authGateway = FakeAuthGateway()
+            authGateway.sessionState.value = SessionState.SignedIn("user-b")
+
+            AppNavViewModel(
+                FakeMealsyApi(appMetaResult = { AppMetaResponse(1, 1) }),
+                SessionManager(authGateway),
+                currentVersionCode = 5,
+                pushRegistrar(),
+                goalsRepository(
+                    FakeMealsyApi(
+                        goalsResult = {
+                            GoalsResponse(trackingMode = "goals", kcalGoal = 2000.0, proteinGoal = 100.0, fiberGoal = 30.0)
+                        },
+                    ),
+                ),
+                profileRefresher(authGateway),
+                habitsRepo,
+            )
+            advanceUntilIdle()
+
+            assertEquals("user-b", cacheStore.entries["cache_owner"])
+            assertEquals(false, cacheStore.entries.containsKey("plan:2026-12-14"))
+            assertEquals(0, habitsRepo.plansByDate.value.size)
         }
 
     /** [AuthGateway] fake that records whether [currentProfileMetadata] was invoked. */

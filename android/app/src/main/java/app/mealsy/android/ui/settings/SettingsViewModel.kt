@@ -579,8 +579,8 @@ class SettingsViewModel
                 _uiState.update { it.copy(deletingAccount = true, deleteError = null) }
                 try {
                     api.deleteAccount()
-                    sessionManager.signOut()
                     clearHabitsCache()
+                    sessionManager.signOut()
                     _uiState.update { it.copy(deletingAccount = false, signedOut = true) }
                 } catch (exc: CancellationException) {
                     throw exc
@@ -605,8 +605,8 @@ class SettingsViewModel
 
         fun signOut() {
             viewModelScope.launch {
-                sessionManager.signOut()
                 clearHabitsCache()
+                sessionManager.signOut()
                 _uiState.update { it.copy(signedOut = true) }
             }
         }

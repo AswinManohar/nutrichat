@@ -245,11 +245,11 @@ class AppNavViewModel
                     when (state) {
                         is SessionState.SignedIn -> {
                             if (lastSignedInUserId != null && lastSignedInUserId != state.userId) {
-                                clearHabitsCache()
                                 onboardingChecked = false
                                 _onboardingState.value = OnboardingState.Unknown
                             }
                             lastSignedInUserId = state.userId
+                            bindHabitsUser(state.userId)
                             profileRefresher.refreshProfileFromMetadata()
                             pushRegistrar.ensureRegistered()
                             checkOnboarding()
@@ -263,6 +263,16 @@ class AppNavViewModel
                         SessionState.Loading -> Unit
                     }
                 }
+            }
+        }
+
+        private suspend fun bindHabitsUser(userId: String) {
+            try {
+                habitsRepository.bindUser(userId)
+            } catch (exc: CancellationException) {
+                throw exc
+            } catch (_: Exception) {
+                // Best-effort cache ownership check — must not break session observation.
             }
         }
 
