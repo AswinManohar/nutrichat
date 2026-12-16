@@ -34,6 +34,7 @@ data class LoggedMealItem(
     val fdcId: Long,
     val estimated: Boolean,
     val extras: JsonObject,
+    val source: String? = null,
 )
 
 /** Full detail of one logged meal, including its resolved items. */
@@ -129,4 +130,5 @@ private fun ItemDto.toLoggedMealItem(): LoggedMealItem =
         fdcId = fdcId,
         estimated = estimated,
         extras = extras,
+        source = source,
     )

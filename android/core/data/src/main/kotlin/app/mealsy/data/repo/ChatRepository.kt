@@ -251,7 +251,8 @@ class ChatRepository
             rating: Int,
             comment: String? = null,
         ) {
-            api.coachingFeedback(responseId, CoachingFeedbackRequest(rating = rating, comment = comment))
+            val wireRating = if (rating > 0) "up" else "down"
+            api.coachingFeedback(responseId, CoachingFeedbackRequest(rating = wireRating, comment = comment))
         }
 
         suspend fun confirmCard(card: ConfirmationCard): LogOutcome {

@@ -57,9 +57,16 @@ internal data class UiIngredient(
     val fdcId: Long,
     val estimated: Boolean,
     val extras: JsonObject,
+    val source: String? = null,
 )
 
-private fun UiIngredient.source(): String? = extras["source"]?.jsonPrimitive?.contentOrNull
+private fun UiIngredient.resolvedSource(): String? = source ?: extras["source"]?.jsonPrimitive?.contentOrNull
+
+private fun UiIngredient.isUsdaVerified(): Boolean {
+    if (estimated) return false
+    val src = resolvedSource() ?: return false
+    return src.equals("USDA", ignoreCase = true) || src.equals("usda_local", ignoreCase = true)
+}
 
 /** Which optional third tag to show, after the always-present kcal/protein tags. */
 enum class MealDetailThirdTag { UsdaVerified, Estimated, None }
@@ -113,6 +120,8 @@ sealed interface MealDetailUiState {
         val status: MealDetailStatus,
         val items: List<MealDetailItemRow>,
         val coachNote: MealDetailCoachNote,
+        val deleting: Boolean = false,
+        val deleteError: ErrorKind? = null,
     ) : MealDetailUiState
 }
 
@@ -275,7 +284,7 @@ class MealDetailViewModel
 
         private fun thirdTagFor(items: List<UiIngredient>): MealDetailThirdTag =
             when {
-                items.isNotEmpty() && items.all { it.source() == "USDA" && !it.estimated } ->
+                items.isNotEmpty() && items.all { it.isUsdaVerified() } ->
                     MealDetailThirdTag.UsdaVerified
                 items.any { it.estimated } -> MealDetailThirdTag.Estimated
                 else -> MealDetailThirdTag.None
@@ -369,18 +378,40 @@ class MealDetailViewModel
             }
         }
 
+        /** Signals that [app.mealsy.android.ui.mymeals.CustomizeSheet] finished logging so the screen shows the toast before popping. */
+        fun onCustomizedLogged() {
+            viewModelScope.launch { _events.send(MealDetailEvent.Logged) }
+        }
+
         // -- Delete (logged mode only) --------------------------------------
 
         fun delete() {
             val m = mode as? MealDetailMode.Logged ?: return
+            val current = _uiState.value as? MealDetailUiState.Loaded ?: return
+            if (current.deleting) return
+            _uiState.value = current.copy(deleting = true, deleteError = null)
             viewModelScope.launch {
                 try {
                     mealsRepository.delete(m.mealId)
                     _events.send(MealDetailEvent.Deleted)
                 } catch (exc: CancellationException) {
                     throw exc
+                } catch (exc: IOException) {
+                    _uiState.update { state ->
+                        if (state is MealDetailUiState.Loaded) {
+                            state.copy(deleting = false, deleteError = ErrorKind.Offline)
+                        } else {
+                            state
+                        }
+                    }
                 } catch (exc: Exception) {
-                    // Best-effort: leave the screen as-is; the user can retry from the button again.
+                    _uiState.update { state ->
+                        if (state is MealDetailUiState.Loaded) {
+                            state.copy(deleting = false, deleteError = ErrorKind.LoadFailed)
+                        } else {
+                            state
+                        }
+                    }
                 }
             }
         }
@@ -398,6 +429,7 @@ private fun LoggedMealItem.toUiIngredient(): UiIngredient =
         fdcId = fdcId,
         estimated = estimated,
         extras = extras,
+        source = source,
     )
 
 private fun SavedMealItem.toUiIngredient(): UiIngredient =
@@ -412,6 +444,7 @@ private fun SavedMealItem.toUiIngredient(): UiIngredient =
         fdcId = fdcId,
         estimated = estimated,
         extras = extras,
+        source = source,
     )
 
 private fun UiIngredient.toRow(): MealDetailItemRow {
@@ -437,6 +470,7 @@ private fun UiIngredient.toCardItem(): CardItem =
         fdcId = fdcId,
         estimated = estimated,
         extras = extras,
+        source = source,
     )
 
 private fun mealTypeTone(mealType: String): TagTone =

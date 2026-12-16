@@ -47,6 +47,7 @@ internal fun RoutineActionCardRow(
             val routineName = action.routineName?.takeIf { it.isNotBlank() }
             eyebrow =
                 when {
+                    msg.undone -> stringResource(R.string.chat_routine_undone_eyebrow)
                     routineName != null ->
                         stringResource(R.string.chat_routine_saved_named_eyebrow, routineName)
                     action.habits.isNotEmpty() ->
@@ -69,7 +70,12 @@ internal fun RoutineActionCardRow(
             undoable = true
         }
         is CoachAction.HabitLogged -> {
-            eyebrow = stringResource(R.string.chat_habit_logged_eyebrow)
+            eyebrow =
+                if (msg.undone) {
+                    stringResource(R.string.chat_habit_undone_eyebrow)
+                } else {
+                    stringResource(R.string.chat_habit_logged_eyebrow)
+                }
             val shortDate = remember(action.logDate) { formatShortIsoDate(action.logDate) }
             val statusLabel =
                 when (action.status.lowercase(Locale.US)) {

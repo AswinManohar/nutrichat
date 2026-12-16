@@ -601,6 +601,101 @@ class MealsyApiTest {
             assertTrue(ingredient.extras.containsKey("match_confidence"))
             assertTrue(!ingredient.extras.containsKey("source"))
         }
+
+    @Test
+    fun `mealLog and myMeal decode null macro fields safely as zero`() =
+        runBlocking {
+            val mealLogPayload =
+                """
+                {
+                  "meal_id": "m_null_macros",
+                  "meal_type": "breakfast",
+                  "logged_at": "2026-09-16T06:12:00Z",
+                  "label": "English muffin",
+                  "kcal": 134.0,
+                  "protein_g": 4.4,
+                  "carbs_g": 26.0,
+                  "fat_g": 1.0,
+                  "fiber_g": 0.0,
+                  "n_items": 1,
+                  "items": [
+                    {
+                      "fdc_id": 167515,
+                      "food_name": "English muffins, plain",
+                      "qty_g": 57.0,
+                      "kcal": 134.0,
+                      "protein_g": 4.4,
+                      "carbs_g": null,
+                      "fat_g": 1.0,
+                      "fiber_g": null,
+                      "source": "usda_local",
+                      "estimated": false
+                    }
+                  ]
+                }
+                """.trimIndent()
+            val myMealPayload =
+                """
+                {
+                  "id": "sm_null_macros",
+                  "name": "Trail mix snack",
+                  "kcal": 200.0,
+                  "protein_g": 6.0,
+                  "carbs_g": 20.0,
+                  "fat_g": 12.0,
+                  "fiber_g": 0.0,
+                  "n_ingredients": 1,
+                  "logged_today": false,
+                  "ingredients": [
+                    {
+                      "fdc_id": 167561,
+                      "food_name": "Trail mix",
+                      "qty_g": null,
+                      "kcal": null,
+                      "protein_g": null,
+                      "carbs_g": null,
+                      "fat_g": null,
+                      "fiber_g": null,
+                      "source": "USDA",
+                      "estimated": false
+                    }
+                  ]
+                }
+                """.trimIndent()
+            server.enqueue(MockResponse().setResponseCode(200).setBody(mealLogPayload))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(myMealPayload))
+            val api = buildApi()
+
+            val mealDetail = api.mealLog("m_null_macros")
+            assertEquals(1, mealDetail.items.size)
+            assertEquals(0.0, mealDetail.items[0].fiberG, 0.0)
+            assertEquals(0.0, mealDetail.items[0].carbsG, 0.0)
+            assertEquals("usda_local", mealDetail.items[0].source)
+
+            val myMealDetail = api.myMeal("sm_null_macros")
+            assertEquals(1, myMealDetail.ingredients.size)
+            val ing = myMealDetail.ingredients[0]
+            assertEquals(0.0, ing.qtyG, 0.0)
+            assertEquals(0.0, ing.kcal, 0.0)
+            assertEquals(0.0, ing.proteinG, 0.0)
+            assertEquals(0.0, ing.carbsG, 0.0)
+            assertEquals(0.0, ing.fatG, 0.0)
+            assertEquals(0.0, ing.fiberG, 0.0)
+        }
+
+    @Test
+    fun `pending decodes minimal unpaused payload without status or message`() =
+        runBlocking {
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"paused": false}"""))
+            val api = buildApi()
+
+            val response = api.pending("conv-idle")
+
+            assertEquals(false, response.paused)
+            assertEquals("", response.status)
+            assertEquals("", response.message)
+            assertEquals(null, response.toCard())
+        }
 }
 
 private val MEDIA_TYPE_JSON = "application/json".toMediaType()

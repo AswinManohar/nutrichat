@@ -1,6 +1,7 @@
 package app.mealsy.data.auth
 
 import app.mealsy.android.data.BuildConfig
+import app.mealsy.data.api.SessionExpiredHandler
 import app.mealsy.data.api.TokenProvider
 import app.mealsy.data.error.ErrorReporter
 import dagger.Module
@@ -71,4 +72,9 @@ object AuthModule {
     @Singleton
     fun provideTokenProvider(sessionManager: SessionManager): TokenProvider =
         TokenProvider { forceRefresh -> sessionManager.currentToken(forceRefresh) }
+
+    @Provides
+    @Singleton
+    fun provideSessionExpiredHandler(sessionManager: SessionManager): SessionExpiredHandler =
+        SessionExpiredHandler { sessionManager.signOut() }
 }

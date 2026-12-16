@@ -63,6 +63,8 @@
     <string name="chat_routine_undo">Undo</string>
     <string name="chat_routine_undoing">Undoing…</string>
     <string name="chat_routine_undone">Undone</string>
+    <string name="chat_routine_undone_eyebrow">Routine undone</string>
+    <string name="chat_habit_undone_eyebrow">Habit undone</string>
 
     <!-- Confirm card -->
     <string name="confirm_card_eyebrow">CONFIRM MEAL</string>
@@ -280,6 +282,7 @@
     <string name="meal_detail_sheet_confirm">Confirm &amp; log</string>
     <string name="meal_detail_logged_toast">Logged</string>
     <string name="meal_detail_error_log">Couldn\'t log that. Try again.</string>
+    <string name="meal_detail_error_delete">Couldn\'t delete this meal. Try again.</string>
     <string name="meal_detail_portion_half">0.5×</string>
     <string name="meal_detail_portion_one">1×</string>
     <string name="meal_detail_portion_one_half">1.5×</string>
@@ -308,6 +311,7 @@
     <string name="customize_sheet_logged_toast">Logged</string>
     <string name="customize_sheet_loading">Loading this meal…</string>
     <string name="customize_sheet_error_load_failed">Couldn\'t load this meal.</string>
+    <string name="customize_sheet_error_log">Couldn\'t log this meal. Try again.</string>
     <string name="customize_sheet_portion_half">0.5×</string>
     <string name="customize_sheet_portion_one">1×</string>
     <string name="customize_sheet_portion_one_half">1.5×</string>
@@ -377,6 +381,7 @@
     <string name="settings_delete_confirm_placeholder">Type DELETE to confirm</string>
     <string name="settings_delete_cancel">Cancel</string>
     <string name="settings_saved_toast">Saved</string>
+    <string name="settings_save_error_toast">Could not save changes. Try again.</string>
 
     <string name="settings_edit_name">Edit name</string>
     <string name="settings_save">Save</string>

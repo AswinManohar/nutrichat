@@ -1,11 +1,32 @@
 package app.mealsy.android.ui.mymeals
 
+import androidx.lifecycle.SavedStateHandle
+import app.mealsy.android.testutil.StubMealsyApi
+import app.mealsy.android.ui.common.ErrorKind
+import app.mealsy.data.api.ItemDto
+import app.mealsy.data.api.LogItemsResponse
+import app.mealsy.data.api.LogMyMealRequest
+import app.mealsy.data.api.MyMealDetailDto
+import app.mealsy.data.repo.MyMealsRefreshSignal
+import app.mealsy.data.repo.MyMealsRepository
+import app.mealsy.data.repo.TodayRefreshSignal
 import app.mealsy.domain.CardItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.JsonObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import java.io.IOException
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 
 /** Unit tests for [CustomizeSheetState]'s pure edit/removal/totals logic. */
 class CustomizeSheetStateTest {
@@ -103,5 +124,83 @@ class CustomizeSheetStateTest {
         val state = initialState().withRemoved(2)
         assertFalse(state.keptIngredients.any { it.index == 2 })
         assertEquals(2, state.keptIngredients.size)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CustomizeSheetViewModelTest {
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `submit failure exposes visible submitError and clears it on next edit`() {
+        var throwIo = true
+        val api =
+            object : StubMealsyApi() {
+                override suspend fun myMeal(id: String): MyMealDetailDto =
+                    MyMealDetailDto(
+                        id = id,
+                        name = "Chicken bowl",
+                        kcal = 400.0,
+                        proteinG = 35.0,
+                        carbsG = 40.0,
+                        fatG = 10.0,
+                        fiberG = 4.0,
+                        nIngredients = 1,
+                        loggedToday = false,
+                        ingredients =
+                            listOf(
+                                ItemDto(
+                                    foodName = "Chicken breast",
+                                    qtyG = 150.0,
+                                    kcal = 250.0,
+                                    proteinG = 35.0,
+                                    carbsG = 0.0,
+                                    fatG = 5.0,
+                                    fiberG = 0.0,
+                                    fdcId = 1L,
+                                    source = "USDA",
+                                ),
+                            ),
+                    )
+
+                override suspend fun logMyMeal(
+                    id: String,
+                    body: LogMyMealRequest,
+                ): LogItemsResponse {
+                    if (throwIo) throw IOException("offline")
+                    throw IllegalStateException("500")
+                }
+            }
+        val repo = MyMealsRepository(api, TodayRefreshSignal(), MyMealsRefreshSignal())
+        val vm =
+            CustomizeSheetViewModel(
+                savedStateHandle = SavedStateHandle(mapOf("id" to "saved_1")),
+                myMealsRepository = repo,
+                clock = Clock.fixed(Instant.parse("2026-09-16T12:00:00Z"), ZoneOffset.UTC),
+            )
+
+        vm.submit()
+        val offlineState = vm.uiState.value as CustomizeUiState.Loaded
+        assertFalse(offlineState.submitting)
+        assertEquals(ErrorKind.Offline, offlineState.submitError)
+
+        // Editing clears the stale submit error.
+        vm.update { it.withPortion(1.5) }
+        assertNull((vm.uiState.value as CustomizeUiState.Loaded).submitError)
+
+        // Non-IO error surfaces LoadFailed.
+        throwIo = false
+        vm.submit()
+        val serverErrState = vm.uiState.value as CustomizeUiState.Loaded
+        assertFalse(serverErrState.submitting)
+        assertEquals(ErrorKind.LoadFailed, serverErrState.submitError)
     }
 }
