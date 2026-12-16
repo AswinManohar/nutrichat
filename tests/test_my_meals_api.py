@@ -86,8 +86,24 @@ def test_build_ingredients_no_target_portion_one_is_unchanged() -> None:
     assert built["protein_g"] == 4 and built["carbs_g"] == 0.0
 
 
-def test_build_ingredients_unknown_macro_stays_none() -> None:
-    null_fiber = IngredientIn(food_name="a", qty_g=100, kcal=100, fiber_g=None)
+def test_build_ingredients_coalesces_null_legacy_macros_and_tracks_unknown() -> None:
+    """Persisted user_meal.ingredients must store 0.0 (never None) for legacy macros.
+
+    Unknown state is preserved in ``unknown_nutrients`` so scaling/logging later
+    still restores ``None`` (unknown, not zero).
+    """
+    from backend.api.my_meals import _scaled_result
+
+    null_macros = IngredientIn(
+        food_name="English muffins, plain, enriched",
+        fdc_id=167515,
+        qty_g=57,
+        kcal=134,
+        protein_g=4.4,
+        carbs_g=None,
+        fat_g=1.0,
+        fiber_g=None,
+    )
     listed = IngredientIn(
         food_name="b",
         qty_g=100,
@@ -96,10 +112,17 @@ def test_build_ingredients_unknown_macro_stays_none() -> None:
         fiber_g=0.0,
         unknown_nutrients=["fiber_g"],
     )
-    a, b = _build_ingredients([null_fiber, listed], 1.0)
-    assert a["fiber_g"] is None
-    assert b["fiber_g"] is None and b["unknown_nutrients"] == ["fiber_g"]
+    a, b = _build_ingredients([null_macros, listed], 1.0)
+    assert a["fiber_g"] == 0.0 and a["carbs_g"] == 0.0
+    assert set(a["unknown_nutrients"]) == {"carbs_g", "fiber_g"}
+    assert b["fiber_g"] == 0.0 and b["unknown_nutrients"] == ["fiber_g"]
     assert _totals([a, b])["fiber_g"] == 0
+
+    # Round-trip back through _scaled_result still restores None via unknown_nutrients.
+    rebuilt = _scaled_result(a, 114.0, 1.0)
+    assert rebuilt.fiber_g is None
+    assert rebuilt.carbs_g is None
+    assert rebuilt.protein_g == 8.8
 
 
 def test_build_ingredients_extra_fields_pass_through() -> None:
@@ -248,7 +271,7 @@ def test_save_meal_without_target_or_portion_is_unchanged(
     assert added[0].kcal == 270 and added[0].protein_g == 4 and added[0].fat_g == 5
 
 
-def test_save_meal_unknown_fiber_stays_none(
+def test_save_meal_unknown_fiber_coalesces_to_zero_and_tracks_unknown(
     app_factory: Callable[..., FastAPI],
     mock_session_factory: Callable[[MagicMock], MagicMock],
 ) -> None:
@@ -265,9 +288,52 @@ def test_save_meal_unknown_fiber_stays_none(
     )
     assert resp.status_code == 201
     (ing,) = added[0].ingredients
-    assert ing["fiber_g"] is None
+    assert ing["fiber_g"] == 0.0
+    assert "fiber_g" in ing["unknown_nutrients"]
     assert ing["kcal"] == 300
     assert added[0].fiber_g == 0
+
+
+def test_get_meal_coalesces_historical_null_legacy_macros(
+    app_factory: Callable[..., FastAPI],
+    mock_session_factory: Callable[[MagicMock], MagicMock],
+) -> None:
+    client = TestClient(app_factory(my_meals.router))
+    meal = MagicMock()
+    meal.id = "meal-legacy"
+    meal.user_id = DEFAULT_TEST_USER
+    meal.name = "English muffin"
+    meal.kcal = 134.0
+    meal.protein_g = 4.4
+    meal.carbs_g = 0.0
+    meal.fat_g = 1.0
+    meal.fiber_g = 0.0
+    meal.ingredients = [
+        {
+            "food_name": "English muffins, plain, enriched",
+            "fdc_id": 167515,
+            "qty_g": 57.0,
+            "kcal": 134.0,
+            "protein_g": 4.4,
+            "carbs_g": None,
+            "fat_g": 1.0,
+            "fiber_g": None,
+        }
+    ]
+    meal.deleted_at = None
+    meal.updated_at = datetime(2026, 10, 1, 9, 12, 44, tzinfo=UTC)
+
+    session = MagicMock()
+    session.get = AsyncMock(return_value=meal)
+    factory = mock_session_factory(session)
+
+    with patch("backend.api.my_meals.get_session", return_value=factory):
+        resp = client.get("/my-meals/meal-legacy")
+    assert resp.status_code == 200
+    (ing,) = resp.json()["ingredients"]
+    assert ing["carbs_g"] == 0.0
+    assert ing["fiber_g"] == 0.0
+    assert set(ing["unknown_nutrients"]) == {"carbs_g", "fiber_g"}
 
 
 def test_get_meal_includes_updated_at(

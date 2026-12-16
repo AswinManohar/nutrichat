@@ -66,9 +66,11 @@ _INTENT_QUESTION = choice(
             ),
             "excludes": (
                 "Any question or request for advice, even when it mentions "
-                "food. Also excludes requests to create, edit, schedule, "
-                "check off, or pause a habit, routine, or daily plan (even "
-                "when mentioning food or drink like water or meal prep). "
+                "food. Also excludes creating, editing, scheduling, pausing, "
+                "skipping, checking off, or reporting completion of a tracked "
+                "habit, routine, or daily plan (even when mentioning water, "
+                "vitamins, or meal prep, e.g. 'finished my daily water' or "
+                "'done with my hydration habit'). "
                 "A food name that contains a nutrient word is still a "
                 "report, not a question about that nutrient."
             ),
@@ -85,8 +87,9 @@ _INTENT_QUESTION = choice(
                 "Asking a question or requesting help about nutrition: totals, "
                 "history, trends, goals, progress, whether a food is healthy, "
                 "what to eat, meal plans, or advice; or creating, editing, "
-                "scheduling, checking off, or pausing habits, routines, or "
-                "daily plans."
+                "scheduling, pausing, skipping, checking off, or reporting "
+                "completion of habits, routines, or daily plans (including "
+                "water, hydration, supplement, or meal-prep habits)."
             ),
             "excludes": "Statements that only report what was eaten.",
             "examples": [
@@ -97,6 +100,8 @@ _INTENT_QUESTION = choice(
                 "suggest a high-fiber snack",
                 "set up a daily stretching habit at 8am",
                 "check off my evening walk for today",
+                "done with my hydration habit",
+                "finished my daily water",
             ],
         },
         "other": (
@@ -118,8 +123,12 @@ _REPORTS_FOOD_QUESTION = noul(
         ),
         "false": (
             "Only asks about a food in general, about their totals or history, "
-            "or for advice, without saying they ate a specific thing just now, "
-            "e.g. 'is pizza healthy?', 'how much protein have I had today?'."
+            "or for advice; or creates, edits, schedules, skips, pauses, checks "
+            "off, or reports completion of a tracked habit, routine, or daily "
+            "plan (including water/hydration, supplement, or meal-prep habits), "
+            "without reporting a meal to log, e.g. 'is pizza healthy?', "
+            "'how much protein have I had today?', 'done with my hydration "
+            "habit', 'finished my daily water'."
         ),
     },
 )

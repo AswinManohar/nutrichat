@@ -16,12 +16,32 @@ from backend.api import meals as meals_api
 # (TestClient) and must not carry an asyncio mark.
 
 
-async def test_not_paused_returns_false():
+async def test_not_paused_returns_idle_contract():
     graph = AsyncMock()
     graph.aget_state.return_value = SimpleNamespace(next=(), values={})
     with patch.object(orchestrator, "_graph_for", return_value=graph):
         out = await orchestrator.get_pending_card("u1", "t1", checkpointer=object())
-    assert out == {"paused": False}
+    assert out == {
+        "status": "idle",
+        "message": "",
+        "paused": False,
+        "items": [],
+    }
+
+
+async def test_resolved_card_returns_idle_contract():
+    graph = AsyncMock()
+    graph.aget_state.return_value = SimpleNamespace(
+        next=("intent_router",), values={"resolved": True}
+    )
+    with patch.object(orchestrator, "_graph_for", return_value=graph):
+        out = await orchestrator.get_pending_card("u1", "t1", checkpointer=object())
+    assert out == {
+        "status": "idle",
+        "message": "",
+        "paused": False,
+        "items": [],
+    }
 
 
 async def test_paused_returns_card():
@@ -89,15 +109,24 @@ def client(monkeypatch: pytest.MonkeyPatch, app_factory) -> TestClient:
     return TestClient(app)
 
 
+_IDLE_PENDING = {
+    "status": "idle",
+    "message": "",
+    "paused": False,
+    "items": [],
+}
+
+
 def test_pending_thread_id_namespaced_with_user_id(client: TestClient) -> None:
     with patch.object(
-        meals_api, "get_pending_card", new=AsyncMock(return_value={"paused": False})
+        meals_api, "get_pending_card", new=AsyncMock(return_value=_IDLE_PENDING)
     ) as mock_get:
         resp = client.get(
             "/meals/pending?conversation_id=abc",
             headers={"X-Debug-User-Id": "user-1"},
         )
     assert resp.status_code == 200
+    assert resp.json() == _IDLE_PENDING
     _, kwargs = mock_get.call_args
     assert kwargs["thread_id"] == "user-1:abc"
     assert kwargs["thread_id"].startswith("user-1:")
@@ -107,7 +136,7 @@ def test_pending_same_conversation_id_different_users_different_threads(
     client: TestClient,
 ) -> None:
     with patch.object(
-        meals_api, "get_pending_card", new=AsyncMock(return_value={"paused": False})
+        meals_api, "get_pending_card", new=AsyncMock(return_value=_IDLE_PENDING)
     ) as mock_get:
         client.get(
             "/meals/pending?conversation_id=shared",
@@ -211,7 +240,7 @@ def test_log_default_conversation_id_reaches_same_thread_as_pending_default(
         log_thread_id = mock_handle.call_args.kwargs["thread_id"]
 
     with patch.object(
-        meals_api, "get_pending_card", new=AsyncMock(return_value={"paused": False})
+        meals_api, "get_pending_card", new=AsyncMock(return_value=_IDLE_PENDING)
     ) as mock_get:
         client.get(
             "/meals/pending?conversation_id=default",
