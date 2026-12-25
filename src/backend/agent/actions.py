@@ -85,13 +85,74 @@ class HabitArchivedAction(BaseCoachAction):
     title: str
 
 
+# --- Meal planning actions (spec 014) ---
+
+
+class PlannedMealSummary(BaseModel):
+    """Compact summary of one meal in a plan action."""
+
+    planned_meal_id: str
+    date: str
+    meal_slot: str
+    meal_name: str
+    prep_effort: str
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class PlanDraftedAction(BaseCoachAction):
+    """A meal plan draft was created or revised."""
+
+    kind: Literal["plan_drafted"] = "plan_drafted"
+    plan_id: str
+    start_date: str
+    end_date: str
+    meal_count: int
+    why_summary: str | None = None
+
+
+class PlanAcceptedAction(BaseCoachAction):
+    """A meal plan was accepted and is now on the calendar."""
+
+    kind: Literal["plan_accepted"] = "plan_accepted"
+    plan_id: str
+    start_date: str
+    end_date: str
+    meals: list[PlannedMealSummary]
+
+
+class MealSwappedAction(BaseCoachAction):
+    """A single planned meal was replaced with a different one."""
+
+    kind: Literal["meal_swapped"] = "meal_swapped"
+    planned_meal_id: str
+    date: str
+    meal_slot: str
+    old_meal_name: str
+    new_meal_name: str
+
+
+class MealRemovedAction(BaseCoachAction):
+    """A planned meal was removed from an accepted plan."""
+
+    kind: Literal["meal_removed"] = "meal_removed"
+    planned_meal_id: str
+    date: str
+    meal_slot: str
+    meal_name: str
+
+
 CoachAction = Annotated[
     MemorySavedAction
     | MemoryRemovedAction
     | DietSettingAction
     | RoutineSavedAction
     | HabitLoggedAction
-    | HabitArchivedAction,
+    | HabitArchivedAction
+    | PlanDraftedAction
+    | PlanAcceptedAction
+    | MealSwappedAction
+    | MealRemovedAction,
     Field(discriminator="kind"),
 ]
 
@@ -114,8 +175,13 @@ __all__ = [
     "DietSettingAction",
     "HabitArchivedAction",
     "HabitLoggedAction",
+    "MealRemovedAction",
+    "MealSwappedAction",
     "MemoryRemovedAction",
     "MemorySavedAction",
+    "PlanAcceptedAction",
+    "PlanDraftedAction",
+    "PlannedMealSummary",
     "RoutineHabitItem",
     "RoutineSavedAction",
     "serialize_actions",

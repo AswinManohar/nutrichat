@@ -60,12 +60,16 @@ needs_guidance: true when the user asks what they SHOULD eat, whether a
   stay false.
 
 domains: optional list of extra coaching domains the message asks about,
-  chosen from: habits, memory, symptoms, mood. Default to [] for ordinary
-  nutrition questions.
+  chosen from: habits, memory, meal_planning, symptoms, mood. Default to []
+  for ordinary nutrition questions.
   - "habits": creating, editing, checking off, or reviewing daily routines,
     recurring habits, schedules, or daily plans.
   - "memory": explicitly asking to remember, forget, or change saved
     preferences or diet settings.
+  - "meal_planning": creating, reviewing, accepting, or modifying multi-day
+    meal plans; asking for a plan for the week; swapping or removing planned
+    meals; calendar-related plan questions. Single-meal suggestions ("what
+    should I eat for dinner") stay in ordinary coaching, NOT meal_planning.
   - "symptoms": logging or asking about physical symptoms (e.g. bloating,
     headaches, fatigue, digestion).
   - "mood": logging or asking about mood, stress, or energy levels.

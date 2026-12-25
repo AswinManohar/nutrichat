@@ -188,6 +188,7 @@ class PromptsConfig(BaseModel):
     coaching_hard_constraints: str
     coaching_profile_rules: str
     coaching_habits_rules: str
+    coaching_planning_rules: str
     fact_extraction_system: str
     profile_curator_system: str
     log_habits_system: str
@@ -202,6 +203,7 @@ class PromptsConfig(BaseModel):
 class FeaturesConfig(BaseModel):
     auto_decompose_enabled: bool = True
     habits_routines: bool = True
+    meal_planning: bool = False
 
     model_config = ConfigDict(extra="forbid")
 

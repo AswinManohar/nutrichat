@@ -19,10 +19,13 @@ from pydantic_ai.toolsets import FunctionToolset
 from backend.agent.actions import CoachAction
 from backend.agent.memory import profile_active
 from backend.agent.memory_tools import memory_toolset
+from backend.agent.planning_tools import get_planning_context, planning_toolset
 from backend.agent.routine_tools import get_habits_context, routine_toolset
 from backend.config import get_tunables
 
-DomainName = Literal["nutrition", "memory", "habits", "symptoms", "mood"]
+DomainName = Literal[
+    "nutrition", "memory", "habits", "meal_planning", "symptoms", "mood"
+]
 
 
 def _default_is_enabled(user_id: str | None) -> bool:
@@ -147,6 +150,18 @@ CAPABILITY_REGISTRY.register(
         prompt_rules=get_tunables().prompts.coaching_habits_rules.strip(),
         always_attach=False,
         context_provider=get_habits_context,
+    )
+)
+
+CAPABILITY_REGISTRY.register(
+    Capability(
+        name="meal_planning",
+        domain="meal_planning",
+        feature_flag="meal_planning",
+        toolset=planning_toolset,
+        prompt_rules=get_tunables().prompts.coaching_planning_rules.strip(),
+        always_attach=False,
+        context_provider=get_planning_context,
     )
 )
 
