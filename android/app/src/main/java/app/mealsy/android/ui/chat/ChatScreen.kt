@@ -73,6 +73,7 @@ fun ChatScreen(
     quickLog: Boolean = false,
     onBack: () -> Unit = {},
     onOpenPlan: () -> Unit = {},
+    onOpenSymptoms: () -> Unit = {},
     viewModel: ChatViewModel = hiltViewModel(),
 ) {
     val messages by viewModel.messages.collectAsStateWithLifecycle()
@@ -81,6 +82,7 @@ fun ChatScreen(
     val savingMeal by viewModel.savingMeal.collectAsStateWithLifecycle()
     val undoToast by viewModel.undoToast.collectAsStateWithLifecycle()
     val draftPrefill by viewModel.draftPrefill.collectAsStateWithLifecycle()
+    val symptomSeverityBands by viewModel.symptomSeverityBands.collectAsStateWithLifecycle()
 
     var input by remember { mutableStateOf("") }
     var showCameraSheet by remember { mutableStateOf(false) }
@@ -252,6 +254,11 @@ fun ChatScreen(
                             onFeedback = viewModel::submitFeedback,
                             onOpenPlan = onOpenPlan,
                             onUndoRoutineCard = viewModel::undoRoutineCard,
+                            onOpenSymptoms = onOpenSymptoms,
+                            symptomSeverityBands = symptomSeverityBands,
+                            onLoadSymptomBands = viewModel::loadSymptomBandsIfNeeded,
+                            onRateSymptomCard = viewModel::rateSymptomCard,
+                            onUndoSymptomCard = viewModel::undoSymptomCard,
                             isFirstInRun = isFirstInRun,
                             isLastInRun = isLastInRun,
                             showTimestamp = msg.id in revealedTimestampIds,
@@ -356,6 +363,7 @@ private fun ChatMsg.contentType(): String =
         is ChatMsg.UpgradeNotice -> "upgrade"
         is ChatMsg.Card -> "card"
         is ChatMsg.RoutineCard -> "routine"
+        is ChatMsg.SymptomCard -> "symptom"
     }
 
 /** True when the entry at [index] opens a new consecutive author bubble run. */
@@ -393,6 +401,7 @@ private fun authorRunKeyOf(msg: ChatMsg): String =
             }
         is ChatMsg.UpgradeNotice -> "notice:${msg.id}"
         is ChatMsg.RoutineCard -> "routine:${msg.id}"
+        is ChatMsg.SymptomCard -> "symptom:${msg.id}"
     }
 
 /** Decodes a photo-picker [uri] to a downsampled software bitmap off the main thread; null on failure. */

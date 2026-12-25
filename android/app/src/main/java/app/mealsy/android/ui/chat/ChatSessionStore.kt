@@ -9,12 +9,16 @@ import app.mealsy.data.repo.ChatRepository
 import app.mealsy.data.repo.HabitsRepository
 import app.mealsy.data.repo.LogOutcome
 import app.mealsy.data.repo.MyMealsRepository
+import app.mealsy.data.repo.SymptomsRepository
 import app.mealsy.data.repo.TurnResult
 import app.mealsy.domain.CardEditor
 import app.mealsy.domain.CoachAction
 import app.mealsy.domain.ConfirmationCard
 import app.mealsy.domain.FoodNameHumanizer
 import app.mealsy.domain.PastelTone
+import app.mealsy.domain.PatchValue
+import app.mealsy.domain.SeverityBand
+import app.mealsy.domain.SymptomUpdate
 import app.mealsy.domain.defaultMealCategory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -82,6 +86,7 @@ class ChatSessionStore
         private val connectivity: ConnectivityObserver,
         private val myMealsRepository: MyMealsRepository,
         private val habitsRepository: HabitsRepository,
+        private val symptomsRepository: SymptomsRepository,
         private val droppedLogStore: DroppedLogStore,
         private val sessionManager: SessionManager,
         @ApplicationScope private val scope: CoroutineScope,
@@ -126,6 +131,11 @@ class ChatSessionStore
          */
         private val _draftPrefill = MutableStateFlow<String?>(null)
         val draftPrefill: StateFlow<String?> = _draftPrefill.asStateFlow()
+
+        private val _symptomSeverityBands = MutableStateFlow<List<SeverityBand>>(emptyList())
+
+        /** Server-owned severity bands fetched lazily when rating an inline symptom card. */
+        val symptomSeverityBands: StateFlow<List<SeverityBand>> = _symptomSeverityBands.asStateFlow()
 
         /** Queues a one-shot draft string for [ChatScreen]'s composer, or clears it when blank/null. */
         fun setDraftPrefill(text: String?) {
@@ -227,6 +237,7 @@ class ChatSessionStore
             _savingMeal.value = false
             _undoToast.value = null
             _draftPrefill.value = null
+            _symptomSeverityBands.value = emptyList()
             lastRemoved = null
             lastSwap = null
         }
@@ -411,6 +422,9 @@ class ChatSessionStore
                         appendRoutineCard(action)
                         shouldRefreshHabits = true
                     }
+                    is CoachAction.SymptomLogged -> {
+                        appendSymptomCard(action)
+                    }
                     is CoachAction.MemorySaved,
                     is CoachAction.MemoryRemoved,
                     is CoachAction.DietSettingChanged,
@@ -425,6 +439,107 @@ class ChatSessionStore
 
         private fun appendRoutineCard(action: CoachAction) {
             _messages.value = _messages.value + ChatMsg.RoutineCard(newId(), clock.millis(), action)
+        }
+
+        private fun appendSymptomCard(action: CoachAction.SymptomLogged) {
+            _messages.value = _messages.value + ChatMsg.SymptomCard(newId(), clock.millis(), action)
+        }
+
+        /** Loads server-owned severity bands lazily for Chat's inline symptom rate dialog. */
+        fun loadSymptomBandsIfNeeded(): Job? {
+            if (_symptomSeverityBands.value.isNotEmpty()) return null
+            return sessionScope.launch {
+                try {
+                    val bands = symptomsRepository.suggestions().severityBands
+                    if (bands.isNotEmpty()) _symptomSeverityBands.value = bands
+                } catch (exc: CancellationException) {
+                    throw exc
+                } catch (_: Exception) {
+                    // Best-effort — dialog gracefully shows numeric "N / 10" when bands are unavailable.
+                }
+            }
+        }
+
+        /**
+         * Rates an inline [ChatMsg.SymptomCard] via `PATCH /symptoms/{id}`.
+         * Updates the card's severity and band on success, or sets `rateError` on failure.
+         */
+        fun rateSymptomCard(
+            msgId: String,
+            severity: Int,
+            onSuccess: () -> Unit = {},
+        ): Job? {
+            val msg = _messages.value.firstOrNull { it.id == msgId } as? ChatMsg.SymptomCard ?: return null
+            if (msg.undone || msg.rating) return null
+            updateSymptomCard(msgId) { it.copy(rating = true, rateError = false) }
+            val clamped = severity.coerceIn(1, 10)
+            return sessionScope.launch {
+                try {
+                    val updated =
+                        symptomsRepository.update(
+                            msg.action.symptomId,
+                            SymptomUpdate(severity = PatchValue.Set(clamped)),
+                        )
+                    updateSymptomCard(msgId) {
+                        it.copy(
+                            severity = updated.severity ?: clamped,
+                            severityBand = updated.severityBand,
+                            rating = false,
+                            rateError = false,
+                        )
+                    }
+                    _offline.value = false
+                    _toasts.tryEmit("Severity saved.")
+                    onSuccess()
+                } catch (exc: CancellationException) {
+                    updateSymptomCard(msgId) { it.copy(rating = false) }
+                    throw exc
+                } catch (exc: IOException) {
+                    _offline.value = true
+                    updateSymptomCard(msgId) { it.copy(rating = false, rateError = true) }
+                } catch (_: Exception) {
+                    updateSymptomCard(msgId) { it.copy(rating = false, rateError = true) }
+                }
+            }
+        }
+
+        /**
+         * Deletes an inline [ChatMsg.SymptomCard]'s symptom via `DELETE /symptoms/{id}`
+         * and stamps the card `undone = true` so its eyebrow switches to `"SYMPTOM UNDONE"`.
+         */
+        fun undoSymptomCard(msgId: String): Job? {
+            val msg = _messages.value.firstOrNull { it.id == msgId } as? ChatMsg.SymptomCard ?: return null
+            if (msg.undone || msg.undoing) return null
+            updateSymptomCard(msgId) { it.copy(undoing = true) }
+            return sessionScope.launch {
+                try {
+                    symptomsRepository.delete(msg.action.symptomId)
+                    updateSymptomCard(msgId) { it.copy(undone = true, undoing = false) }
+                    _offline.value = false
+                    _toasts.tryEmit("Symptom removed.")
+                    runCatching { symptomsRepository.refreshTodayCount(LocalDate.now(clock)) }
+                } catch (exc: CancellationException) {
+                    updateSymptomCard(msgId) { it.copy(undoing = false) }
+                    throw exc
+                } catch (exc: IOException) {
+                    _offline.value = true
+                    updateSymptomCard(msgId) { it.copy(undoing = false) }
+                    _toasts.tryEmit("Couldn't reach Mealsy. Check your connection and try again.")
+                } catch (_: Exception) {
+                    updateSymptomCard(msgId) { it.copy(undoing = false) }
+                    _toasts.tryEmit("Couldn't remove that symptom. Try again.")
+                }
+            }
+        }
+
+        private fun updateSymptomCard(
+            msgId: String,
+            transform: (ChatMsg.SymptomCard) -> ChatMsg.SymptomCard,
+        ) {
+            _messages.value =
+                _messages.value.map { msg ->
+                    if (msg is ChatMsg.SymptomCard && msg.id == msgId) transform(msg) else msg
+                }
         }
 
         private fun triggerHabitsRefresh() {

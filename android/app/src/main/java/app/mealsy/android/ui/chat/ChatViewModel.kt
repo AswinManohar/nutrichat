@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import app.mealsy.domain.CoachAction
 import app.mealsy.domain.ConfirmationCard
 import app.mealsy.domain.PastelTone
+import app.mealsy.domain.SeverityBand
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharedFlow
@@ -82,6 +83,19 @@ sealed interface ChatMsg {
         val undone: Boolean = false,
         val undoing: Boolean = false,
     ) : ChatMsg
+
+    @Immutable
+    data class SymptomCard(
+        override val id: String,
+        override val timestampMillis: Long,
+        val action: CoachAction.SymptomLogged,
+        val severity: Int? = null,
+        val severityBand: String? = null,
+        val rating: Boolean = false,
+        val rateError: Boolean = false,
+        val undone: Boolean = false,
+        val undoing: Boolean = false,
+    ) : ChatMsg
 }
 
 /** The lifecycle state of an inline [ChatMsg.Card], ported from `mealStore.ts`'s `stampResolvedCard`. */
@@ -146,6 +160,7 @@ class ChatViewModel
         val toasts: SharedFlow<String> = session.toasts
         val undoToast: StateFlow<UndoToast?> = session.undoToast
         val draftPrefill: StateFlow<String?> = session.draftPrefill
+        val symptomSeverityBands: StateFlow<List<SeverityBand>> = session.symptomSeverityBands
 
         /**
          * Re-runs pending-card recovery for this screen open (see
@@ -215,6 +230,16 @@ class ChatViewModel
         ): Job? = session.submitFeedback(messageId, rating)
 
         fun undoRoutineCard(msgId: String): Job? = session.undoRoutineCard(msgId)
+
+        fun rateSymptomCard(
+            msgId: String,
+            severity: Int,
+            onSuccess: () -> Unit = {},
+        ): Job? = session.rateSymptomCard(msgId, severity, onSuccess)
+
+        fun undoSymptomCard(msgId: String): Job? = session.undoSymptomCard(msgId)
+
+        fun loadSymptomBandsIfNeeded() = session.loadSymptomBandsIfNeeded()
 
         fun setDraftPrefill(text: String?) = session.setDraftPrefill(text)
 

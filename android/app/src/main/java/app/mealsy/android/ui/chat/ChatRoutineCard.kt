@@ -100,6 +100,7 @@ internal fun RoutineActionCardRow(
                 }
             undoable = false
         }
+        is CoachAction.SymptomLogged,
         is CoachAction.MemorySaved,
         is CoachAction.MemoryRemoved,
         is CoachAction.DietSettingChanged,
