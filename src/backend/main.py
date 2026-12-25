@@ -25,6 +25,7 @@ from backend.api import (
     nutrient_checkup,
     push,
     quota,
+    symptoms,
     telegram_link,
 )
 from backend.db import redis_client
@@ -109,6 +110,7 @@ app.include_router(foods.router)
 app.include_router(coaching_feedback.router)
 app.include_router(memory.router)
 app.include_router(habits.router)
+app.include_router(symptoms.router)
 
 if os.environ.get("TELEGRAM_USE_WEBHOOK", "false").lower() == "true":
     from backend.telegram.bot import setup_webhook
