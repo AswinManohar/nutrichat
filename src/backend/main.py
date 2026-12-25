@@ -23,6 +23,7 @@ from backend.api import (
     mindful,
     my_meals,
     nutrient_checkup,
+    plans,
     push,
     quota,
     telegram_link,
@@ -109,6 +110,7 @@ app.include_router(foods.router)
 app.include_router(coaching_feedback.router)
 app.include_router(memory.router)
 app.include_router(habits.router)
+app.include_router(plans.router)
 
 if os.environ.get("TELEGRAM_USE_WEBHOOK", "false").lower() == "true":
     from backend.telegram.bot import setup_webhook
