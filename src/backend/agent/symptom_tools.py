@@ -1,13 +1,12 @@
-"""Coach tool for proactive symptom logging from ordinary chat.
+"""Coach tool and extractor for permission-first symptom proposals from chat.
 
 Attached selectively by :data:`backend.agent.capabilities.CAPABILITY_REGISTRY`
-only when ``parse_query()`` tags the ``"symptoms"`` domain and
+only when ``parse_query()`` or routing tags the ``"symptoms"`` domain and
 ``features.symptom_logging`` is enabled.
 
-The tool writes through ``backend.agent.tools.symptoms.create_symptom_log``
-with ``source="coach"`` — the same insert path the manual API uses — and
-appends a typed :class:`backend.agent.actions.SymptomLoggedAction` to
-``ctx.deps.actions`` on success.
+Neither path writes to Postgres: both emit a typed
+:class:`backend.agent.actions.SymptomProposedAction` so the client renders a
+confirmation card and saves only after the user confirms.
 """
 
 from __future__ import annotations
@@ -15,20 +14,20 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Protocol
 
-from pydantic import Field
-from pydantic_ai import RunContext
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic_ai import Agent, RunContext
+from pydantic_ai.models.google import GoogleModel, GoogleModelSettings
 from pydantic_ai.toolsets import FunctionToolset
 
-from backend.agent.actions import CoachAction, SymptomLoggedAction
-from backend.agent.tools.symptoms import (
-    BlankSymptomLabelError,
-    BodyRegion,
-    BodySide,
-    BodySite,
-    create_symptom_log,
-)
+from backend.agent.actions import CoachAction, SymptomProposedAction
+from backend.agent.cost import record_run_cost
+from backend.agent.llm import FLASH_LITE_MODEL
+from backend.agent.tools.symptoms import BodyRegion, BodySide, slugify
+from backend.config import get_tunables
 
 logger = logging.getLogger(__name__)
+
+_TUNABLES = get_tunables()
 
 
 class _SymptomDeps(Protocol):
@@ -38,11 +37,60 @@ class _SymptomDeps(Protocol):
     actions: list[CoachAction]
 
 
+class _SymptomExtraction(BaseModel):
+    """Structured symptom extracted from a mixed meal+symptom message."""
+
+    label: str | None = None
+    severity: Annotated[int, Field(ge=1, le=10)] | None = None
+    duration_min: Annotated[int, Field(ge=1, le=10080)] | None = None
+    body_region: BodyRegion | None = None
+    body_side: BodySide | None = None
+    note: str | None = None
+
+    model_config = ConfigDict(extra="forbid")
+
+
+# Thinking disabled (extraction-tier) so mixed meal+symptom turns stay fast
+# when run in parallel with the meal-logging graph.
+_symptom_extract_agent = Agent(
+    GoogleModel(FLASH_LITE_MODEL),
+    output_type=_SymptomExtraction,
+    system_prompt=_TUNABLES.prompts.symptom_extract_system,
+    model_settings=GoogleModelSettings(
+        google_thinking_config={
+            "thinking_budget": _TUNABLES.token_limits.extraction_thinking_budget
+        }
+    ),
+)
+
 symptom_toolset: FunctionToolset[_SymptomDeps] = FunctionToolset()
 
 
+def _build_proposal(
+    *,
+    label: str,
+    severity: int | None = None,
+    duration_min: int | None = None,
+    body_region: BodyRegion | None = None,
+    body_side: BodySide | None = None,
+    note: str | None = None,
+) -> SymptomProposedAction | None:
+    """Validate and construct a ``SymptomProposedAction``, or None if blank."""
+    clean_label = label.strip()
+    if not slugify(clean_label):
+        return None
+    return SymptomProposedAction(
+        label=clean_label,
+        severity=severity,
+        duration_min=duration_min,
+        body_region=body_region.value if body_region else None,
+        body_side=(body_side or BodySide.CENTER).value if body_region else None,
+        note=note,
+    )
+
+
 @symptom_toolset.tool
-async def log_symptom(
+async def propose_symptom(
     ctx: RunContext[_SymptomDeps],
     label: str,
     severity: Annotated[int, Field(ge=1, le=10)] | None = None,
@@ -51,7 +99,7 @@ async def log_symptom(
     body_region: BodyRegion | None = None,
     body_side: BodySide | None = None,
 ) -> str:
-    """Log a physical symptom the user just reported about themselves.
+    """Propose a symptom confirmation card for a symptom the user just reported.
 
     Call this ONLY on a first-person, present-or-recent symptom statement,
     e.g. "my head is killing me", "been bloated since lunch", "I feel
@@ -65,12 +113,13 @@ async def log_symptom(
       4. A negated or resolved statement, e.g. "no headache today", "the
          bloating finally stopped".
 
-    Logging is silent — never ask the user for permission before calling
-    this, and never ask them for a severity number they didn't give you.
+    Nothing is saved until the user confirms the card — never claim the
+    symptom is already logged, and never ask for a severity number they
+    didn't give you.
 
     Args:
-        label: The symptom as a short noun phrase, e.g. "headache",
-            "bloating", "brain fog".
+        label: The symptom as a short noun/adjective phrase, e.g. "Headache",
+            "Bloating", "Brain fog".
         severity: 1-10, inferred ONLY from words in the user's own
             message that actually carry a severity signal — "mild"/"a
             bit" -> around 3, "bad"/"rough" -> around 6, "awful"/"worst
@@ -86,39 +135,57 @@ async def log_symptom(
         body_side: Which side/aspect of that region, only if given.
 
     Returns:
-        A short sentence confirming what was logged, or saying nothing
-        was logged when the label was unusable or the write failed. This
-        text is shown to no one directly — mention it to the user in at
-        most one short clause.
+        A short sentence confirming a proposal card was emitted, or saying
+        nothing was proposed when the user is signed out or the label is
+        unusable.
     """
     if not ctx.deps.user_id:
-        return "Nothing was logged — symptom logging requires a signed-in user."
+        return "Nothing was proposed — symptom logging requires a signed-in user."
 
-    body_sites = None
-    if body_region is not None:
-        body_sites = [BodySite(region=body_region, side=body_side or BodySide.CENTER)]
-
-    try:
-        row = await create_symptom_log(
-            ctx.deps.user_id,
-            label=label,
-            source="coach",
-            severity=severity,
-            duration_min=duration_min,
-            body_sites=body_sites,
-            note=note,
-        )
-    except BlankSymptomLabelError as exc:
-        logger.info("log_symptom: blank label from coach tool call: %s", exc)
-        return "Nothing was logged — no usable symptom text was given."
-    except Exception:  # noqa: BLE001 — a tool failure must not 500 the turn
-        logger.exception("log_symptom: create_symptom_log failed for label %r", label)
-        return "Nothing was logged — something went wrong saving that."
-
-    ctx.deps.actions.append(
-        SymptomLoggedAction(symptom_id=row.symptom_id, label=row.label)
+    action = _build_proposal(
+        label=label,
+        severity=severity,
+        duration_min=duration_min,
+        body_region=body_region,
+        body_side=body_side,
+        note=note,
     )
-    return f"Logged symptom: {row.label}."
+    if action is None:
+        logger.info("propose_symptom: blank label from coach tool call: %r", label)
+        return "Nothing was proposed — no usable symptom text was given."
+
+    ctx.deps.actions.append(action)
+    return f"Proposed symptom card for user confirmation: {action.label}."
 
 
-__all__ = ["log_symptom", "symptom_toolset"]
+async def extract_symptom_proposal(message: str) -> SymptomProposedAction | None:
+    """Extract a pre-filled symptom proposal from a mixed meal+symptom message.
+
+    Runs with thinking disabled on the extraction-tier model so it can execute
+    in parallel with the meal-logging graph without adding wall-clock latency.
+
+    Args:
+        message: Raw user text flagged as containing a symptom report.
+
+    Returns:
+        A populated ``SymptomProposedAction``, or ``None`` if the message is
+        blank or does not contain a reportable symptom.
+    """
+    if not message.strip():
+        return None
+    result = await _symptom_extract_agent.run(message)
+    record_run_cost(result, FLASH_LITE_MODEL, operation="extract_symptom_proposal")
+    extracted = result.output
+    if not extracted.label:
+        return None
+    return _build_proposal(
+        label=extracted.label,
+        severity=extracted.severity,
+        duration_min=extracted.duration_min,
+        body_region=extracted.body_region,
+        body_side=extracted.body_side,
+        note=extracted.note,
+    )
+
+
+__all__ = ["extract_symptom_proposal", "propose_symptom", "symptom_toolset"]

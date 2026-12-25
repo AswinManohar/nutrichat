@@ -395,7 +395,7 @@ features:
   # Enables the plug-in habits & routines capability (agent/routine_tools.py).
   habits_routines: true
   # Enables the plug-in symptom logging capability (agent/symptom_tools.py),
-  # letting the coach write symptom_log rows from chat (source="coach").
+  # letting the coach emit permission-first symptom proposal cards from chat.
   symptom_logging: true
 
 glide:

@@ -93,6 +93,18 @@ class SymptomLoggedAction(BaseCoachAction):
     label: str
 
 
+class SymptomProposedAction(BaseCoachAction):
+    """A symptom was detected and proposed for user confirmation before saving."""
+
+    kind: Literal["symptom_proposed"] = "symptom_proposed"
+    label: str | None = None
+    severity: int | None = None
+    duration_min: int | None = None
+    body_region: str | None = None
+    body_side: str | None = None
+    note: str | None = None
+
+
 CoachAction = Annotated[
     MemorySavedAction
     | MemoryRemovedAction
@@ -100,7 +112,8 @@ CoachAction = Annotated[
     | RoutineSavedAction
     | HabitLoggedAction
     | HabitArchivedAction
-    | SymptomLoggedAction,
+    | SymptomLoggedAction
+    | SymptomProposedAction,
     Field(discriminator="kind"),
 ]
 
@@ -128,5 +141,6 @@ __all__ = [
     "RoutineHabitItem",
     "RoutineSavedAction",
     "SymptomLoggedAction",
+    "SymptomProposedAction",
     "serialize_actions",
 ]

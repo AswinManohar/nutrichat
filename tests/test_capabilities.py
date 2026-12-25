@@ -34,6 +34,7 @@ from backend.agent.actions import (
     MemoryRemovedAction,
     MemorySavedAction,
     SymptomLoggedAction,
+    SymptomProposedAction,
     serialize_actions,
 )
 from backend.agent.capabilities import (
@@ -88,6 +89,28 @@ def test_symptom_logged_action_union_and_serialization() -> None:
             label="Headache",
             unexpected="boom",  # type: ignore[call-arg]
         )
+
+
+def test_symptom_proposed_action_union_and_serialization() -> None:
+    adapter = TypeAdapter(CoachAction)
+    raw = [
+        {
+            "kind": "symptom_proposed",
+            "label": "Burpy",
+            "severity": 3,
+            "duration_min": None,
+            "body_region": "abdomen",
+            "body_side": "center",
+            "note": "after chips",
+        }
+    ]
+    parsed = [adapter.validate_python(item) for item in raw]
+    assert isinstance(parsed[0], SymptomProposedAction)
+    assert serialize_actions(parsed) == raw
+    blank = adapter.validate_python({"kind": "symptom_proposed"})
+    assert blank == SymptomProposedAction()
+    with pytest.raises(ValidationError):
+        SymptomProposedAction(label="Headache", unexpected="boom")  # type: ignore[call-arg]
 
 
 def test_symptoms_capability_resolution_gates() -> None:

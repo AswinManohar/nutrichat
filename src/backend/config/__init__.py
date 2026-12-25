@@ -189,6 +189,7 @@ class PromptsConfig(BaseModel):
     coaching_profile_rules: str
     coaching_habits_rules: str
     coaching_symptoms_rules: str
+    symptom_extract_system: str
     fact_extraction_system: str
     profile_curator_system: str
     log_habits_system: str
@@ -203,7 +204,7 @@ class PromptsConfig(BaseModel):
 class FeaturesConfig(BaseModel):
     auto_decompose_enabled: bool = True
     habits_routines: bool = True
-    # Gates the coach's log_symptom capability (agent/symptom_tools.py).
+    # Gates the coach's propose_symptom capability (agent/symptom_tools.py).
     symptom_logging: bool = True
 
     model_config = ConfigDict(extra="forbid")
