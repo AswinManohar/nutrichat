@@ -394,6 +394,8 @@ features:
   auto_decompose_enabled: false
   # Enables the plug-in habits & routines capability (agent/routine_tools.py).
   habits_routines: true
+  # Enables the calendar-connected meal planning capability (agent/planning_tools.py).
+  meal_planning: false
 
 glide:
   # Fastino GLiDE (System One): one request per fresh text message answers

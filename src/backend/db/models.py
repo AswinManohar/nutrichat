@@ -889,3 +889,278 @@ class HabitLog(Base):
         Index("ix_habit_log_user_date", "user_id", desc("log_date")),
         Index("ix_habit_log_habit_date", "habit_id", desc("log_date")),
     )
+
+
+# ---------------------------------------------------------------------------
+#  Meal planning (spec 014-calendar-meal-plans)
+# ---------------------------------------------------------------------------
+
+
+class MealPlan(Base):
+    """A user's meal plan covering 1-7 consecutive days.
+
+    Status lifecycle: draft → accepted (on user confirmation with an
+    idempotency key) or deleted (soft). A prior_draft is the undo target
+    for the active draft. At most 1 draft + 1 prior_draft per user.
+    Daily macro totals are derived from planned_meal rows on read (FR-017).
+    """
+
+    __tablename__ = "meal_plan"
+
+    id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    user_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("user_goal.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="draft", server_default="draft"
+    )
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    request_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    why_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    has_condition_note: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'prior_draft', 'accepted', 'deleted')",
+            name="ck_meal_plan_status",
+        ),
+        CheckConstraint(
+            "start_date <= end_date",
+            name="ck_meal_plan_date_order",
+        ),
+        CheckConstraint(
+            "end_date - start_date <= 6",
+            name="ck_meal_plan_max_7_days",
+        ),
+        UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            name="uq_meal_plan_user_idempotency",
+        ),
+        Index(
+            "ix_meal_plan_user_status",
+            "user_id",
+            "status",
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+        Index(
+            "ix_meal_plan_user_accepted_dates",
+            "user_id",
+            "start_date",
+            "end_date",
+            postgresql_where=text(
+                "status = 'accepted' AND deleted_at IS NULL"
+            ),
+        ),
+    )
+
+
+class PlannedMeal(Base):
+    """A single scheduled meal slot within a meal plan.
+
+    Stores structured food items with grounded nutrient estimates for both
+    allergen checking and one-tap logging. Nutrient columns are always
+    populated (even for mindful-mode users); display filtering is the
+    API layer's concern. ``user_id`` is denormalized from ``meal_plan``
+    for RLS policies and direct per-user queries.
+    """
+
+    __tablename__ = "planned_meal"
+
+    id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    plan_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("meal_plan.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("user_goal.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    meal_slot: Mapped[str] = mapped_column(Text, nullable=False)
+    start_time: Mapped[time] = mapped_column(Time, nullable=False)
+    end_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    timezone: Mapped[str] = mapped_column(Text, nullable=False)
+    meal_name: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    foods: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    kcal: Mapped[float | None] = mapped_column(Float, nullable=True)
+    protein_g: Mapped[float | None] = mapped_column(Float, nullable=True)
+    carbs_g: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fat_g: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fiber_g: Mapped[float | None] = mapped_column(Float, nullable=True)
+    prep_effort: Mapped[str] = mapped_column(
+        Text, nullable=False, default="standard", server_default="standard"
+    )
+    display_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="upcoming", server_default="upcoming"
+    )
+    conflict_flag: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    logged_meal_id: Mapped[str | None] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("meal_log.meal_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    external_sync_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="none", server_default="none"
+    )
+    external_event_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sort_order: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, server_default="0"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "meal_slot IN ('breakfast', 'lunch', 'snack', 'dinner')",
+            name="ck_planned_meal_slot",
+        ),
+        CheckConstraint(
+            "length(btrim(meal_name)) > 0",
+            name="ck_planned_meal_name_nonblank",
+        ),
+        CheckConstraint(
+            "prep_effort IN ('quick', 'standard', 'batch')",
+            name="ck_planned_meal_prep_effort",
+        ),
+        CheckConstraint(
+            "display_status IN ('upcoming', 'logged', 'swapped', 'removed')",
+            name="ck_planned_meal_display_status",
+        ),
+        CheckConstraint(
+            "external_sync_status IN ('none', 'linked', 'unlinked', 'pending')",
+            name="ck_planned_meal_sync_status",
+        ),
+        Index("ix_planned_meal_plan_id", "plan_id"),
+        Index(
+            "ix_planned_meal_user_date",
+            "user_id",
+            "date",
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+        Index(
+            "ix_planned_meal_user_sync",
+            "user_id",
+            "external_sync_status",
+            postgresql_where=text(
+                "external_sync_status IN ('linked', 'pending')"
+            ),
+        ),
+    )
+
+
+class CalendarConnection(Base):
+    """A user's external calendar sync state (at most one active).
+
+    Defaults to in-app only. When set to google or phone, writes
+    accepted meals into one dedicated **Mealsy** calendar on the chosen
+    service. ``schedule_reading`` is an independent toggle: when off,
+    the connection is write-only and never requests calendar read
+    permission.
+    """
+
+    __tablename__ = "calendar_connection"
+
+    id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    user_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("user_goal.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    mode: Mapped[str] = mapped_column(
+        Text, nullable=False, default="in_app", server_default="in_app"
+    )
+    mealsy_calendar_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    schedule_reading: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="active", server_default="active"
+    )
+    access_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    refresh_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_sync_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "mode IN ('in_app', 'google', 'phone')",
+            name="ck_calendar_connection_mode",
+        ),
+        CheckConstraint(
+            "status IN ('active', 'paused', 'disconnected')",
+            name="ck_calendar_connection_status",
+        ),
+        CheckConstraint(
+            "(mode = 'in_app' AND mealsy_calendar_id IS NULL) "
+            "OR (mode <> 'in_app')",
+            name="ck_calendar_connection_in_app_no_ext_id",
+        ),
+        Index(
+            "ix_calendar_connection_user_active",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+        ),
+    )
