@@ -134,7 +134,7 @@ def upgrade() -> None:
             "foods",
             postgresql.JSONB(),
             nullable=False,
-            server_default="'[]'::jsonb",
+            server_default=sa.text("'[]'::jsonb"),
         ),
         sa.Column("kcal", sa.Float(), nullable=True),
         sa.Column("protein_g", sa.Float(), nullable=True),
