@@ -17,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +31,7 @@ import java.time.Clock
 import java.time.LocalDate
 import java.time.LocalTime
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
@@ -108,9 +110,9 @@ data class SymptomsUiState(
     val selectedDayLogs: List<SymptomLog>
         get() = selectedDate?.let { d -> visibleLogs.filter { it.loggedOn == d } }.orEmpty()
 
-    /** Count of today's entries still missing a 1–10 severity rating. */
+    /** Count of today's coach-logged entries still missing a 1–10 severity rating. */
     val todayUnratedCount: Int
-        get() = todayLogs.count { it.severity == null }
+        get() = todayLogs.count { it.isFromCoach && it.severity == null }
 
     /** Average severity across today's rated entries, or `null` if none are rated. */
     val todayAverageSeverity: Double?
@@ -171,7 +173,16 @@ class SymptomsViewModel
             )
         val uiState: StateFlow<SymptomsUiState> = _uiState.asStateFlow()
 
-        private val pendingDeleteJobs = mutableMapOf<String, Job>()
+        private data class PendingDelete(
+            val job: Job,
+            val epoch: Long,
+        )
+
+        private val pendingDeletes = mutableMapOf<String, PendingDelete>()
+        private val inFlightDeletes: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        private var loadGeneration = 0L
+        private var loadJob: Job? = null
+        private var initialLoadCompleted = false
 
         /** Exposed so unit tests can [Job.join] the initial load deterministically. */
         val readyJob: Job = load(showLoading = true)
@@ -180,35 +191,49 @@ class SymptomsViewModel
         fun load(showLoading: Boolean = true): Job {
             val today = LocalDate.now(clock)
             val nowTime = LocalTime.now(clock)
+            val gen = ++loadGeneration
+            loadJob?.cancel()
             if (showLoading) {
                 _uiState.update { it.copy(loading = true, error = null, today = today, nowTime = nowTime) }
             }
-            return viewModelScope.launch {
-                try {
-                    val rows = repository.list()
-                    _uiState.update {
-                        it.copy(
-                            loading = false,
-                            refreshing = false,
-                            error = null,
-                            logs = rows,
-                            today = today,
-                            nowTime = nowTime,
-                        )
+            val job =
+                viewModelScope.launch {
+                    try {
+                        val rows = repository.list()
+                        if (gen != loadGeneration) return@launch
+                        _uiState.update {
+                            it.copy(
+                                loading = false,
+                                refreshing = false,
+                                error = null,
+                                logs = rows,
+                                today = today,
+                                nowTime = nowTime,
+                            )
+                        }
+                        loadSuggestionsIfNeeded()
+                    } catch (exc: CancellationException) {
+                        throw exc
+                    } catch (_: IOException) {
+                        if (gen != loadGeneration) return@launch
+                        _uiState.update { it.copy(loading = false, refreshing = false, error = ErrorKind.Offline) }
+                    } catch (_: Exception) {
+                        if (gen != loadGeneration) return@launch
+                        _uiState.update { it.copy(loading = false, refreshing = false, error = ErrorKind.LoadFailed) }
+                    } finally {
+                        if (gen == loadGeneration) initialLoadCompleted = true
                     }
-                    loadSuggestionsIfNeeded()
-                } catch (exc: CancellationException) {
-                    throw exc
-                } catch (_: IOException) {
-                    _uiState.update { it.copy(loading = false, refreshing = false, error = ErrorKind.Offline) }
-                } catch (_: Exception) {
-                    _uiState.update { it.copy(loading = false, refreshing = false, error = ErrorKind.LoadFailed) }
                 }
-            }
+            loadJob = job
+            return job
         }
 
-        /** Pull-to-refresh or `ON_RESUME` silent reload. */
+        /** Pull-to-refresh or `ON_RESUME` silent reload. Skips double-fetching while initial load is active. */
         fun refresh(): Job {
+            val existing = loadJob
+            if (!initialLoadCompleted && existing?.isActive == true) {
+                return existing
+            }
             _uiState.update { it.copy(refreshing = true) }
             return load(showLoading = false)
         }
@@ -226,6 +251,15 @@ class SymptomsViewModel
         /** Loads picker suggestions and server severity bands if not already loaded. */
         fun loadSuggestionsIfNeeded(): Job? {
             if (_uiState.value.suggestions != null || _uiState.value.suggestionsLoading) return null
+            return fetchSuggestions()
+        }
+
+        private fun refreshSuggestions(): Job? {
+            if (_uiState.value.suggestionsLoading) return null
+            return fetchSuggestions()
+        }
+
+        private fun fetchSuggestions(): Job {
             _uiState.update { it.copy(suggestionsLoading = true) }
             return viewModelScope.launch {
                 try {
@@ -262,17 +296,18 @@ class SymptomsViewModel
             return viewModelScope.launch {
                 try {
                     val created = repository.create(entry)
+                    loadGeneration++
+                    loadJob?.cancel()
                     _uiState.update { state ->
                         val merged = sortSymptoms(listOf(created) + state.logs)
                         state.copy(
                             saving = false,
                             saveError = null,
                             logs = merged,
-                            suggestions = null,
                             toast = SymptomToast.Saved,
                         )
                     }
-                    loadSuggestionsIfNeeded()
+                    refreshSuggestions()
                     onSuccess()
                 } catch (exc: CancellationException) {
                     throw exc
@@ -293,6 +328,8 @@ class SymptomsViewModel
             return viewModelScope.launch {
                 try {
                     val updated = repository.update(symptomId, patch)
+                    loadGeneration++
+                    loadJob?.cancel()
                     _uiState.update { state ->
                         val replaced =
                             sortSymptoms(
@@ -330,23 +367,25 @@ class SymptomsViewModel
         /** Hides [log] immediately and schedules soft-delete after [symptomUndoWindowMs]. */
         fun deleteWithUndo(log: SymptomLog) {
             val id = log.symptomId
-            pendingDeleteJobs.remove(id)?.cancel()
+            val epoch = repository.currentCacheEpoch()
+            pendingDeletes.remove(id)?.job?.cancel()
             _uiState.update { state ->
                 state.copy(
                     hiddenIds = state.hiddenIds + id,
                     undoBanner = SymptomUndoBanner(symptomId = id, label = log.label),
                 )
             }
-            pendingDeleteJobs[id] =
+            val job =
                 appScope.launch {
                     delay(symptomUndoWindowMs)
-                    commitDelete(id)
+                    commitDelete(id, epoch)
                 }
+            pendingDeletes[id] = PendingDelete(job = job, epoch = epoch)
         }
 
         /** Cancels a pending delete inside the undo window and restores the row. */
         fun undoDelete(symptomId: String) {
-            pendingDeleteJobs.remove(symptomId)?.cancel()
+            pendingDeletes.remove(symptomId)?.job?.cancel()
             _uiState.update { state ->
                 val banner = if (state.undoBanner?.symptomId == symptomId) null else state.undoBanner
                 state.copy(
@@ -363,47 +402,79 @@ class SymptomsViewModel
 
         override fun onCleared() {
             super.onCleared()
-            val ids = pendingDeleteJobs.keys.toList()
-            for (id in ids) {
-                pendingDeleteJobs.remove(id)?.cancel()
-                appScope.launch { commitDelete(id) }
+            val snapshot = pendingDeletes.toList()
+            pendingDeletes.clear()
+            for ((id, pending) in snapshot) {
+                pending.job.cancel()
+                if (repository.currentCacheEpoch() == pending.epoch && id !in inFlightDeletes) {
+                    appScope.launch { commitDelete(id, pending.epoch) }
+                }
             }
         }
 
-        private suspend fun commitDelete(id: String) {
-            val deleted =
-                try {
-                    repository.delete(id)
-                    true
-                } catch (exc: CancellationException) {
-                    throw exc
-                } catch (exc: HttpException) {
-                    exc.code() == 404
-                } catch (_: Exception) {
-                    false
+        private suspend fun commitDelete(
+            id: String,
+            expectedEpoch: Long,
+        ) {
+            if (repository.currentCacheEpoch() != expectedEpoch) {
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    if (pendingDeletes[id]?.epoch == expectedEpoch) pendingDeletes.remove(id)
                 }
-            withContext(Dispatchers.Main.immediate) {
-                pendingDeleteJobs.remove(id)
-                if (!deleted) {
-                    _uiState.update { state ->
-                        val banner = if (state.undoBanner?.symptomId == id) null else state.undoBanner
-                        state.copy(
-                            hiddenIds = state.hiddenIds - id,
-                            undoBanner = banner,
-                            toast = SymptomToast.DeleteFailed,
-                        )
+                return
+            }
+            if (!inFlightDeletes.add(id)) return
+            try {
+                withContext(NonCancellable) {
+                    val deleted =
+                        try {
+                            repository.delete(id)
+                            true
+                        } catch (exc: CancellationException) {
+                            throw exc
+                        } catch (exc: HttpException) {
+                            exc.code() == 404
+                        } catch (_: Exception) {
+                            false
+                        }
+                    withContext(Dispatchers.Main.immediate) {
+                        if (pendingDeletes[id]?.epoch == expectedEpoch) pendingDeletes.remove(id)
+                        inFlightDeletes.remove(id)
+                        if (repository.currentCacheEpoch() != expectedEpoch) return@withContext
+                        if (!deleted) {
+                            _uiState.update { state ->
+                                val banner = if (state.undoBanner?.symptomId == id) null else state.undoBanner
+                                state.copy(
+                                    hiddenIds = state.hiddenIds - id,
+                                    undoBanner = banner,
+                                    toast = SymptomToast.DeleteFailed,
+                                )
+                            }
+                            return@withContext
+                        }
+                        loadGeneration++
+                        loadJob?.cancel()
+                        _uiState.update { state ->
+                            val banner = if (state.undoBanner?.symptomId == id) null else state.undoBanner
+                            state.copy(
+                                logs = state.logs.filterNot { it.symptomId == id },
+                                hiddenIds = state.hiddenIds - id,
+                                undoBanner = banner,
+                            )
+                        }
+                        try {
+                            repository.refreshTodayCount(_uiState.value.today)
+                        } catch (exc: CancellationException) {
+                            throw exc
+                        } catch (_: Exception) {
+                            // Best-effort badge refresh; Home also refreshes on resume.
+                        }
                     }
-                    return@withContext
                 }
-                _uiState.update { state ->
-                    val banner = if (state.undoBanner?.symptomId == id) null else state.undoBanner
-                    state.copy(
-                        logs = state.logs.filterNot { it.symptomId == id },
-                        hiddenIds = state.hiddenIds - id,
-                        undoBanner = banner,
-                    )
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    if (pendingDeletes[id]?.epoch == expectedEpoch) pendingDeletes.remove(id)
+                    inFlightDeletes.remove(id)
                 }
-                runCatching { repository.refreshTodayCount(_uiState.value.today) }
             }
         }
 

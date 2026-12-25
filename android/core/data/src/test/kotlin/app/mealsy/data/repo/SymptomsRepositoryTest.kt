@@ -9,12 +9,16 @@ import app.mealsy.domain.NewSymptomLog
 import app.mealsy.domain.PatchValue
 import app.mealsy.domain.SymptomUpdate
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,8 +27,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import retrofit2.Retrofit
+import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneOffset
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** MockWebServer-backed tests for [SymptomsRepository]. */
 class SymptomsRepositoryTest {
@@ -63,7 +72,9 @@ class SymptomsRepositoryTest {
         server.shutdown()
     }
 
-    private fun buildRepository(): SymptomsRepository {
+    private val fixedClock: Clock = Clock.fixed(Instant.parse("2026-12-25T12:00:00Z"), ZoneOffset.UTC)
+
+    private fun buildRepository(clock: Clock = fixedClock): SymptomsRepository {
         val client =
             OkHttpClient.Builder()
                 .addInterceptor(AuthInterceptor(TokenProvider { "token" }))
@@ -75,7 +86,7 @@ class SymptomsRepositoryTest {
                 .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
                 .build()
                 .create(MealsyApi::class.java)
-        return SymptomsRepository(api)
+        return SymptomsRepository(api, clock)
     }
 
     @Test
@@ -228,5 +239,96 @@ class SymptomsRepositoryTest {
 
             repo.clearCache()
             assertNull(repo.todayCount.value)
+        }
+
+    @Test
+    fun `list uses injected clock to compute todayCount`() =
+        runBlocking {
+            val dec25Clock = Clock.fixed(Instant.parse("2026-12-25T12:00:00Z"), ZoneOffset.UTC)
+            val dec26Clock = Clock.fixed(Instant.parse("2026-12-26T12:00:00Z"), ZoneOffset.UTC)
+            server.enqueue(MockResponse().setResponseCode(200).setBody("[$symptomRowJson]"))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("[$symptomRowJson]"))
+
+            val repoDec25 = buildRepository(dec25Clock)
+            repoDec25.list()
+            assertEquals(1, repoDec25.todayCount.value)
+
+            val repoDec26 = buildRepository(dec26Clock)
+            repoDec26.list()
+            assertEquals(0, repoDec26.todayCount.value)
+        }
+
+    @Test
+    fun `list drops todayCount write when clearCache runs during in-flight request`() =
+        runBlocking {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        entered.countDown()
+                        release.await(5, TimeUnit.SECONDS)
+                        return MockResponse().setResponseCode(200).setBody("[$symptomRowJson]")
+                    }
+                }
+            val repo = buildRepository()
+            val epochBefore = repo.currentCacheEpoch()
+
+            val job = async(Dispatchers.IO) { repo.list() }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            repo.clearCache()
+            assertEquals(epochBefore + 1, repo.currentCacheEpoch())
+            release.countDown()
+            job.await()
+
+            assertNull(repo.todayCount.value)
+        }
+
+    @Test
+    fun `create drops todayCount increment when clearCache runs during in-flight request`() =
+        runBlocking {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        if (request.method == "POST") {
+                            entered.countDown()
+                            release.await(5, TimeUnit.SECONDS)
+                            return MockResponse().setResponseCode(201).setBody(symptomRowJson)
+                        }
+                        return MockResponse().setResponseCode(200).setBody("[$symptomRowJson]")
+                    }
+                }
+            val repo = buildRepository()
+            repo.refreshTodayCount(LocalDate.of(2026, 12, 25))
+            assertEquals(1, repo.todayCount.value)
+
+            val job = async(Dispatchers.IO) { repo.create(NewSymptomLog(label = "Headache")) }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            repo.clearCache()
+            release.countDown()
+            job.await()
+
+            assertNull(repo.todayCount.value)
+        }
+
+    @Test
+    fun `create increments todayCount atomically only for clock today`() =
+        runBlocking {
+            val repo = buildRepository()
+            val yesterdayJson = symptomRowJson.replace("2026-12-25", "2026-12-24")
+            server.enqueue(MockResponse().setResponseCode(200).setBody("[$symptomRowJson]"))
+            server.enqueue(MockResponse().setResponseCode(201).setBody(yesterdayJson))
+            server.enqueue(MockResponse().setResponseCode(201).setBody(symptomRowJson))
+
+            repo.refreshTodayCount(LocalDate.of(2026, 12, 25))
+            assertEquals(1, repo.todayCount.value)
+
+            repo.create(NewSymptomLog(label = "Headache", loggedOn = LocalDate.of(2026, 12, 24)))
+            assertEquals(1, repo.todayCount.value)
+
+            repo.create(NewSymptomLog(label = "Headache", loggedOn = LocalDate.of(2026, 12, 25)))
+            assertEquals(2, repo.todayCount.value)
         }
 }

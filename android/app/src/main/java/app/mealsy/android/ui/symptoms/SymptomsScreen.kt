@@ -110,9 +110,16 @@ fun SymptomsScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
+        var skippedInitialResume = false
         val observer =
             LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) viewModel.refresh()
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    if (!skippedInitialResume) {
+                        skippedInitialResume = true
+                    } else {
+                        viewModel.refresh()
+                    }
+                }
             }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -535,14 +542,14 @@ private fun SymptomWeekStrip(
             val dotColor =
                 when {
                     day.count == 0 -> Color.Transparent
-                    isSelected -> colors.olive
+                    isSelected -> colors.canvas
                     else -> colors.muted
                 }
             val desc =
                 if (day.count > 0) {
-                    String.format(countPattern, day.shortInitial, day.dayNumber, day.count)
+                    String.format(Locale.getDefault(), countPattern, day.shortInitial, day.dayNumber, day.count)
                 } else {
-                    String.format(plainPattern, day.shortInitial, day.dayNumber)
+                    String.format(Locale.getDefault(), plainPattern, day.shortInitial, day.dayNumber)
                 }
 
             Surface(
@@ -681,9 +688,12 @@ private fun SwipeableSymptomRow(
                         .padding(horizontal = 20.dp),
                 contentAlignment = Alignment.CenterEnd,
             ) {
+                val trashRevealed =
+                    dismissState.targetValue == SwipeToDismissBoxValue.EndToStart ||
+                        dismissState.currentValue == SwipeToDismissBoxValue.EndToStart
                 Icon(
                     imageVector = MealsyIcons.Trash,
-                    contentDescription = deleteLabel,
+                    contentDescription = if (trashRevealed) deleteLabel else null,
                     tint = colors.terracottaText,
                 )
             }
@@ -846,7 +856,7 @@ private fun SymptomUndoToast(
             Text(
                 text = undoLabel,
                 style = MealsyType.badge.copy(textDecoration = TextDecoration.Underline, fontWeight = FontWeight.SemiBold),
-                color = colors.olive,
+                color = colors.canvas,
                 modifier =
                     Modifier
                         .clickable(role = Role.Button, onClick = onUndo)

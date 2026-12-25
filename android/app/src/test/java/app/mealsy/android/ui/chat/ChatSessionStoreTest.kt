@@ -51,6 +51,8 @@ import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 private class RoutineTestConnectivity : ConnectivityObserver {
     override val isOnline: Flow<Boolean> = flowOf(true)
@@ -366,11 +368,13 @@ class ChatSessionStoreTest {
             val (store, _) = buildFixture()
             store.attach().join()
             store.send("My head is pounding").join()
+            store.lastSymptomsRefreshJob.join()
 
             val card = store.messages.value.last() as ChatMsg.SymptomCard
             assertEquals("sym-1", card.action.symptomId)
             assertEquals("Headache", card.action.label)
             assertNull(card.severity)
+            assertTrue(requests.any { it.startsWith("GET /symptoms?start=") })
 
             store.rateSymptomCard(card.id, 7)?.join()
             val rated = store.messages.value.last() as ChatMsg.SymptomCard
@@ -385,6 +389,111 @@ class ChatSessionStoreTest {
             assertNull(store.undoSymptomCard(card.id))
             assertTrue(requests.contains("PATCH /symptoms/sym-1"))
             assertTrue(requests.contains("DELETE /symptoms/sym-1"))
+        }
+
+    @Test
+    fun `rateSymptomCard bails out while undo is in flight or completed`() =
+        runBlocking {
+            val deleteEntered = CountDownLatch(1)
+            val deleteRelease = CountDownLatch(1)
+            val patchCalls = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_LOGGED_REPLY)
+                            request.method == "PATCH" && path == "/symptoms/sym-1" -> {
+                                patchCalls.add(path)
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_RATED_BODY)
+                            }
+                            request.method == "DELETE" && path == "/symptoms/sym-1" -> {
+                                deleteEntered.countDown()
+                                deleteRelease.await(5, TimeUnit.SECONDS)
+                                MockResponse().setResponseCode(204)
+                            }
+                            path.startsWith("/symptoms?") ->
+                                MockResponse().setResponseCode(200).setBody("[]")
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+            store.send("My head is pounding").join()
+            store.lastSymptomsRefreshJob.join()
+
+            val card = store.messages.value.last() as ChatMsg.SymptomCard
+            var rateSucceeded = false
+            val undoJob = store.undoSymptomCard(card.id)
+            assertNotNull(undoJob)
+            assertTrue(deleteEntered.await(5, TimeUnit.SECONDS))
+
+            assertNull(store.rateSymptomCard(card.id, 8) { rateSucceeded = true })
+            deleteRelease.countDown()
+            undoJob!!.join()
+
+            assertNull(store.rateSymptomCard(card.id, 8) { rateSucceeded = true })
+            assertFalse(rateSucceeded)
+            assertTrue(patchCalls.isEmpty())
+            assertTrue((store.messages.value.last() as ChatMsg.SymptomCard).undone)
+        }
+
+    @Test
+    fun `undoSymptomCard bails out while rateSymptomCard is in flight`() =
+        runBlocking {
+            val patchEntered = CountDownLatch(1)
+            val patchRelease = CountDownLatch(1)
+            val deleteCalls = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_LOGGED_REPLY)
+                            request.method == "PATCH" && path == "/symptoms/sym-1" -> {
+                                patchEntered.countDown()
+                                patchRelease.await(5, TimeUnit.SECONDS)
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_RATED_BODY)
+                            }
+                            request.method == "DELETE" && path == "/symptoms/sym-1" -> {
+                                deleteCalls.add(path)
+                                MockResponse().setResponseCode(204)
+                            }
+                            path.startsWith("/symptoms?") ->
+                                MockResponse().setResponseCode(200).setBody("[]")
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+            store.send("My head is pounding").join()
+            store.lastSymptomsRefreshJob.join()
+
+            val card = store.messages.value.last() as ChatMsg.SymptomCard
+            var rateSucceeded = false
+            val rateJob = store.rateSymptomCard(card.id, 7) { rateSucceeded = true }
+            assertNotNull(rateJob)
+            assertTrue(patchEntered.await(5, TimeUnit.SECONDS))
+
+            assertNull(store.undoSymptomCard(card.id))
+            patchRelease.countDown()
+            rateJob!!.join()
+
+            assertTrue(rateSucceeded)
+            assertTrue(deleteCalls.isEmpty())
+            val after = store.messages.value.last() as ChatMsg.SymptomCard
+            assertEquals(7, after.severity)
+            assertFalse(after.undone)
         }
 
     @Test

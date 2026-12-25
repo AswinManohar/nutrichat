@@ -35,10 +35,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -78,6 +80,8 @@ private const val MIN_DURATION_MIN = 5
 private const val MAX_DURATION_MIN = 10080
 private const val DURATION_STEP_MIN = 5
 private const val MAX_QUICK_PICK_CHIPS = 12
+private const val MAX_LABEL_CHARS = 300
+private const val MAX_NOTE_CHARS = 2000
 
 private val DATE_PILL_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
 private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
@@ -162,6 +166,7 @@ internal fun LogSymptomSheetContent(
     val key = editing?.symptomId ?: "new"
     var label by remember(key) { mutableStateOf(editing?.label.orEmpty()) }
     var severity by remember(key) { mutableIntStateOf((editing?.severity ?: DEFAULT_SHEET_SEVERITY).coerceIn(1, 10)) }
+    var severityTouched by remember(key) { mutableStateOf(false) }
     var loggedOn by remember(key) { mutableStateOf(editing?.loggedOn ?: today) }
     var loggedAtTime by remember(key) { mutableStateOf(if (editing != null) editing.loggedAtTime else nowTime) }
     var whenMenuExpanded by remember(key) { mutableStateOf(false) }
@@ -177,10 +182,15 @@ internal fun LogSymptomSheetContent(
     }
     var selectedRegion by remember(key) { mutableStateOf(editing?.bodySites?.firstOrNull()?.region) }
     var selectedSide by remember(key) { mutableStateOf(editing?.bodySites?.firstOrNull()?.side ?: BodySide.Center) }
+    var bodySitesTouched by remember(key) { mutableStateOf(false) }
     var durationMin by remember(key) { mutableStateOf(editing?.durationMin) }
     var note by remember(key) { mutableStateOf(editing?.note.orEmpty()) }
     var localBlankError by remember(key) { mutableStateOf(false) }
 
+    val displayedBodyRegions =
+        remember(editing) {
+            (PRIMARY_BODY_REGIONS + editing?.bodySites.orEmpty().map { it.region }).distinct()
+        }
     val quickPickLabels =
         remember(suggestions) {
             if (suggestions == null) {
@@ -195,10 +205,15 @@ internal fun LogSymptomSheetContent(
                 }
             }
         }
+    val showUnrated = editing != null && editing.severity == null && !severityTouched
     val bands = suggestions?.severityBands.orEmpty()
-    val bandLabel = formatSeverityBand(severityBandFor(severity, bands))
-    val readoutColor = if (severity >= SEVERE_THRESHOLD) colors.terracotta else colors.ink
+    val bandLabel = if (showUnrated) null else formatSeverityBand(severityBandFor(severity, bands))
+    val readoutColor = if (!showUnrated && severity >= SEVERE_THRESHOLD) colors.terracotta else colors.ink
     val whenPillText = formatDateTimePill(loggedOn, loggedAtTime, whenMenuExpanded)
+    val whenPillCd =
+        stringResource(R.string.log_symptom_when_cd, formatDateTimeLabel(loggedOn, loggedAtTime))
+    val detailsExpandedLabel = stringResource(R.string.log_symptom_details_expanded)
+    val detailsCollapsedLabel = stringResource(R.string.log_symptom_details_collapsed)
 
     if (showDatePicker) {
         SymptomDatePickerDialog(
@@ -254,7 +269,12 @@ internal fun LogSymptomSheetContent(
                             indication = null,
                             role = Role.Button,
                             onClick = { whenMenuExpanded = !whenMenuExpanded },
-                        ),
+                        )
+                        .clearAndSetSemantics {
+                            role = Role.Button
+                            contentDescription = whenPillCd
+                            stateDescription = if (whenMenuExpanded) detailsExpandedLabel else detailsCollapsedLabel
+                        },
             ) {
                 Text(
                     text = whenPillText,
@@ -335,7 +355,7 @@ internal fun LogSymptomSheetContent(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                SeverityConcentricBadge(severity = severity)
+                SeverityConcentricBadge(severity = if (showUnrated) null else severity)
                 Text(
                     text = label.trim().ifEmpty { stringResource(R.string.log_symptom_default_title) },
                     style = MealsyType.section,
@@ -345,12 +365,17 @@ internal fun LogSymptomSheetContent(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = bandLabel ?: stringResource(R.string.log_symptom_severity_value, severity),
+                    text =
+                        when {
+                            showUnrated -> stringResource(R.string.log_symptom_unrated)
+                            bandLabel != null -> bandLabel
+                            else -> stringResource(R.string.log_symptom_severity_value, severity)
+                        },
                     style = MealsyType.display,
                     color = readoutColor,
                     textAlign = TextAlign.Center,
                 )
-                if (bandLabel != null) {
+                if (!showUnrated && bandLabel != null) {
                     Text(
                         text = stringResource(R.string.log_symptom_severity_value, severity),
                         style = MealsyType.label,
@@ -366,10 +391,18 @@ internal fun LogSymptomSheetContent(
             ) {
                 SeverityCapsuleSlider(
                     value = severity,
-                    onValueChange = { severity = it },
+                    onValueChange = {
+                        severity = it
+                        severityTouched = true
+                    },
                     enabled = !saving,
                     contentDescription = stringResource(R.string.log_symptom_severity_cd),
-                    stateDescription = stringResource(R.string.log_symptom_severity_state, severity),
+                    stateDescription =
+                        if (showUnrated) {
+                            stringResource(R.string.log_symptom_unrated)
+                        } else {
+                            stringResource(R.string.log_symptom_severity_state, severity)
+                        },
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -422,7 +455,7 @@ internal fun LogSymptomSheetContent(
                 PillInput(
                     value = label,
                     onValueChange = {
-                        label = it
+                        label = it.take(MAX_LABEL_CHARS)
                         localBlankError = false
                         onClearError()
                     },
@@ -459,7 +492,11 @@ internal fun LogSymptomSheetContent(
                                 indication = null,
                                 role = Role.Button,
                                 onClick = { moreExpanded = !moreExpanded },
-                            ),
+                            )
+                            .semantics {
+                                stateDescription =
+                                    if (moreExpanded) detailsExpandedLabel else detailsCollapsedLabel
+                            },
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -486,12 +523,15 @@ internal fun LogSymptomSheetContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            PRIMARY_BODY_REGIONS.forEach { region ->
+                            displayedBodyRegions.forEach { region ->
                                 val active = selectedRegion == region
                                 SheetChoiceChip(
                                     text = stringResource(bodyRegionLabelRes(region)),
                                     selected = active,
-                                    onClick = { selectedRegion = if (active) null else region },
+                                    onClick = {
+                                        selectedRegion = if (active) null else region
+                                        bodySitesTouched = true
+                                    },
                                 )
                             }
                         }
@@ -507,7 +547,10 @@ internal fun LogSymptomSheetContent(
                                     SheetChoiceChip(
                                         text = stringResource(bodySideLabelRes(side)),
                                         selected = selectedSide == side,
-                                        onClick = { selectedSide = side },
+                                        onClick = {
+                                            selectedSide = side
+                                            bodySitesTouched = true
+                                        },
                                     )
                                 }
                             }
@@ -548,7 +591,7 @@ internal fun LogSymptomSheetContent(
                                             min = MIN_DURATION_MIN,
                                             max = MAX_DURATION_MIN,
                                             label = stringResource(R.string.log_symptom_duration_cd),
-                                            valueLabel = { String.format(valuePattern, it) },
+                                            valueLabel = { String.format(Locale.getDefault(), valuePattern, it) },
                                         )
                                         Text(
                                             text = stringResource(R.string.log_symptom_duration_clear),
@@ -566,7 +609,7 @@ internal fun LogSymptomSheetContent(
 
                         PillInput(
                             value = note,
-                            onValueChange = { note = it },
+                            onValueChange = { note = it.take(MAX_NOTE_CHARS) },
                             placeholder = stringResource(R.string.log_symptom_note_placeholder),
                             enabled = !saving,
                             singleLine = false,
@@ -611,14 +654,14 @@ internal fun LogSymptomSheetContent(
             enabled = !saving,
             style = MealsyButtonStyle.Primary,
             onClick = {
-                val trimmedLabel = label.trim()
+                val trimmedLabel = label.trim().take(MAX_LABEL_CHARS)
                 if (trimmedLabel.isEmpty()) {
                     localBlankError = true
                     return@MealsyButton
                 }
                 haptics.confirm()
                 val sites = selectedRegion?.let { listOf(BodySite(it, selectedSide)) }.orEmpty()
-                val trimmedNote = note.trim().takeIf { it.isNotEmpty() }
+                val trimmedNote = note.trim().take(MAX_NOTE_CHARS).takeIf { it.isNotEmpty() }
                 if (editing == null) {
                     onCreate(
                         NewSymptomLog(
@@ -638,10 +681,12 @@ internal fun LogSymptomSheetContent(
                             original = editing,
                             label = trimmedLabel,
                             severity = severity,
+                            severityTouched = severityTouched,
                             loggedOn = loggedOn,
                             loggedAtTime = loggedAtTime,
                             durationMin = durationMin,
                             bodySites = sites,
+                            bodySitesTouched = bodySitesTouched,
                             note = trimmedNote,
                         ),
                     )
@@ -651,19 +696,26 @@ internal fun LogSymptomSheetContent(
     }
 }
 
-private fun buildSymptomUpdate(
+internal fun buildSymptomUpdate(
     original: SymptomLog,
     label: String,
     severity: Int,
+    severityTouched: Boolean,
     loggedOn: LocalDate,
     loggedAtTime: LocalTime?,
     durationMin: Int?,
     bodySites: List<BodySite>,
+    bodySitesTouched: Boolean,
     note: String?,
 ): SymptomUpdate =
     SymptomUpdate(
         label = if (label != original.label) PatchValue.Set(label) else PatchValue.Absent,
-        severity = if (severity != original.severity) PatchValue.Set(severity) else PatchValue.Absent,
+        severity =
+            when {
+                !severityTouched -> PatchValue.Absent
+                severity != original.severity -> PatchValue.Set(severity)
+                else -> PatchValue.Absent
+            },
         loggedOn = if (loggedOn != original.loggedOn) PatchValue.Set(loggedOn) else PatchValue.Absent,
         loggedAtTime =
             when {
@@ -679,6 +731,7 @@ private fun buildSymptomUpdate(
             },
         bodySites =
             when {
+                !bodySitesTouched -> PatchValue.Absent
                 bodySites == original.bodySites -> PatchValue.Absent
                 bodySites.isEmpty() -> PatchValue.Clear
                 else -> PatchValue.Set(bodySites)
@@ -731,14 +784,21 @@ private fun SheetChoiceChip(
     }
 }
 
+private fun formatDateTimeLabel(
+    date: LocalDate,
+    time: LocalTime?,
+): String {
+    val datePart = date.format(DATE_PILL_FORMATTER)
+    return if (time != null) "$datePart, ${time.format(TIME_FORMATTER)}" else datePart
+}
+
 private fun formatDateTimePill(
     date: LocalDate,
     time: LocalTime?,
     expanded: Boolean,
 ): String {
-    val datePart = date.format(DATE_PILL_FORMATTER)
     val caret = if (expanded) "▴" else "▾"
-    return if (time != null) "$datePart, ${time.format(TIME_FORMATTER)} $caret" else "$datePart $caret"
+    return "${formatDateTimeLabel(date, time)} $caret"
 }
 
 /** Maps a [BodyRegion] to its localized string resource. */

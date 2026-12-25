@@ -610,6 +610,10 @@
     <string name="log_symptom_saving">Saving…</string>
     <string name="log_symptom_error_label_blank">Pick or enter a symptom name.</string>
     <string name="log_symptom_error_save_failed">Could not save symptom. Try again.</string>
+    <string name="log_symptom_unrated">Not rated</string>
+    <string name="log_symptom_when_cd">Date and time, %1$s</string>
+    <string name="log_symptom_details_expanded">Expanded</string>
+    <string name="log_symptom_details_collapsed">Collapsed</string>
 
     <!-- Rate severity dialog -->
     <string name="rate_symptom_save">Save rating</string>

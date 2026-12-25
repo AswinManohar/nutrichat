@@ -177,6 +177,10 @@ class ChatSessionStore
         internal var lastHabitsRefreshJob: Job = completedJob()
             private set
 
+        /** Most recent background symptoms count refresh job — exposed internally so tests can [Job.join] it. */
+        internal var lastSymptomsRefreshJob: Job = completedJob()
+            private set
+
         init {
             // Primary offline signal: with no pending card there may be no
             // in-flight network call left to ever clear a stale `_offline=true`
@@ -232,6 +236,7 @@ class ChatSessionStore
             sessionScope = CoroutineScope(scope.coroutineContext + sessionJob)
             recoveryJob = completedJob()
             lastHabitsRefreshJob = completedJob()
+            lastSymptomsRefreshJob = completedJob()
             _messages.value = emptyList()
             _sending.value = false
             _savingMeal.value = false
@@ -406,6 +411,7 @@ class ChatSessionStore
         private fun appendCoachReply(result: TurnResult.Reply) {
             appendCoach(result.message)
             var shouldRefreshHabits = false
+            var shouldRefreshSymptoms = false
             result.actions.forEach { action ->
                 when (action) {
                     is CoachAction.RoutineSaved -> {
@@ -424,6 +430,7 @@ class ChatSessionStore
                     }
                     is CoachAction.SymptomLogged -> {
                         appendSymptomCard(action)
+                        shouldRefreshSymptoms = true
                     }
                     is CoachAction.MemorySaved,
                     is CoachAction.MemoryRemoved,
@@ -434,6 +441,9 @@ class ChatSessionStore
             }
             if (shouldRefreshHabits) {
                 triggerHabitsRefresh()
+            }
+            if (shouldRefreshSymptoms) {
+                triggerSymptomsRefresh()
             }
         }
 
@@ -470,7 +480,7 @@ class ChatSessionStore
             onSuccess: () -> Unit = {},
         ): Job? {
             val msg = _messages.value.firstOrNull { it.id == msgId } as? ChatMsg.SymptomCard ?: return null
-            if (msg.undone || msg.rating) return null
+            if (msg.undone || msg.undoing || msg.rating) return null
             updateSymptomCard(msgId) { it.copy(rating = true, rateError = false) }
             val clamped = severity.coerceIn(1, 10)
             return sessionScope.launch {
@@ -480,17 +490,25 @@ class ChatSessionStore
                             msg.action.symptomId,
                             SymptomUpdate(severity = PatchValue.Set(clamped)),
                         )
-                    updateSymptomCard(msgId) {
-                        it.copy(
-                            severity = updated.severity ?: clamped,
-                            severityBand = updated.severityBand,
-                            rating = false,
-                            rateError = false,
-                        )
+                    var applied = false
+                    updateSymptomCard(msgId) { current ->
+                        if (current.undone || current.undoing) {
+                            current.copy(rating = false)
+                        } else {
+                            applied = true
+                            current.copy(
+                                severity = updated.severity ?: clamped,
+                                severityBand = updated.severityBand,
+                                rating = false,
+                                rateError = false,
+                            )
+                        }
                     }
                     _offline.value = false
-                    _toasts.tryEmit("Severity saved.")
-                    onSuccess()
+                    if (applied) {
+                        _toasts.tryEmit("Severity saved.")
+                        onSuccess()
+                    }
                 } catch (exc: CancellationException) {
                     updateSymptomCard(msgId) { it.copy(rating = false) }
                     throw exc
@@ -509,7 +527,7 @@ class ChatSessionStore
          */
         fun undoSymptomCard(msgId: String): Job? {
             val msg = _messages.value.firstOrNull { it.id == msgId } as? ChatMsg.SymptomCard ?: return null
-            if (msg.undone || msg.undoing) return null
+            if (msg.undone || msg.undoing || msg.rating) return null
             updateSymptomCard(msgId) { it.copy(undoing = true) }
             return sessionScope.launch {
                 try {
@@ -517,7 +535,13 @@ class ChatSessionStore
                     updateSymptomCard(msgId) { it.copy(undone = true, undoing = false) }
                     _offline.value = false
                     _toasts.tryEmit("Symptom removed.")
-                    runCatching { symptomsRepository.refreshTodayCount(LocalDate.now(clock)) }
+                    try {
+                        symptomsRepository.refreshTodayCount(LocalDate.now(clock))
+                    } catch (exc: CancellationException) {
+                        throw exc
+                    } catch (_: Exception) {
+                        // Best-effort badge refresh; SymptomsScreen and Home also refresh on resume.
+                    }
                 } catch (exc: CancellationException) {
                     updateSymptomCard(msgId) { it.copy(undoing = false) }
                     throw exc
@@ -539,6 +563,20 @@ class ChatSessionStore
             _messages.value =
                 _messages.value.map { msg ->
                     if (msg is ChatMsg.SymptomCard && msg.id == msgId) transform(msg) else msg
+                }
+        }
+
+        private fun triggerSymptomsRefresh() {
+            val today = LocalDate.now(clock)
+            lastSymptomsRefreshJob =
+                sessionScope.launch {
+                    try {
+                        symptomsRepository.refreshTodayCount(today)
+                    } catch (exc: CancellationException) {
+                        throw exc
+                    } catch (_: Exception) {
+                        // Best-effort background refresh; Home and SymptomsScreen also refresh on resume.
+                    }
                 }
         }
 
