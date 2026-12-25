@@ -173,6 +173,26 @@ class CoachActionParserTest {
     }
 
     @Test
+    fun `parses symptom_logged and drops malformed variants`() {
+        val raw =
+            listOf(
+                obj("""{"kind": "symptom_logged", "symptom_id": "sym-1", "label": "Headache"}"""),
+                obj("""{"kind": "symptom_logged", "symptom_id": "sym-2"}"""),
+                obj("""{"kind": "symptom_logged", "label": "   "}"""),
+            )
+
+        assertEquals(
+            listOf(
+                CoachAction.SymptomLogged(
+                    symptomId = "sym-1",
+                    label = "Headache",
+                ),
+            ),
+            parseCoachActions(raw),
+        )
+    }
+
+    @Test
     fun `parses memory_saved, memory_removed, and diet_setting_changed`() {
         val raw =
             listOf(

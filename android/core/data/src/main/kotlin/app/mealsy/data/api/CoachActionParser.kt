@@ -28,6 +28,7 @@ private fun parseSingleCoachAction(obj: JsonObject): CoachAction? {
         "routine_saved" -> parseRoutineSaved(obj)
         "habit_logged" -> parseHabitLogged(obj)
         "habit_archived" -> parseHabitArchived(obj)
+        "symptom_logged" -> parseSymptomLogged(obj)
         "memory_saved" -> parseMemorySaved(obj)
         "memory_removed" -> parseMemoryRemoved(obj)
         "diet_setting_changed" -> parseDietSettingChanged(obj)
@@ -80,6 +81,15 @@ private fun parseHabitArchived(obj: JsonObject): CoachAction.HabitArchived? {
     return CoachAction.HabitArchived(
         habitId = habitId,
         title = title,
+    )
+}
+
+private fun parseSymptomLogged(obj: JsonObject): CoachAction.SymptomLogged? {
+    val symptomId = obj.nonBlankStringOrNull("symptom_id") ?: return null
+    val label = obj.nonBlankStringOrNull("label") ?: return null
+    return CoachAction.SymptomLogged(
+        symptomId = symptomId,
+        label = label,
     )
 }
 
