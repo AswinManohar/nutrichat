@@ -48,7 +48,10 @@ sealed interface TurnResult {
         val actions: List<CoachAction> = emptyList(),
     ) : TurnResult
 
-    data class Card(val card: ConfirmationCard) : TurnResult
+    data class Card(
+        val card: ConfirmationCard,
+        val actions: List<CoachAction> = emptyList(),
+    ) : TurnResult
 
     data class UpgradeRequired(val message: String) : TurnResult
 }
@@ -350,7 +353,10 @@ class ChatRepository
                 // different card — never let a failed confirm of the old card
                 // bleed its client_request_id into this new one.
                 pendingConfirmation = null
-                return TurnResult.Card(card)
+                return TurnResult.Card(
+                    card = card,
+                    actions = parseCoachActions(response.actions),
+                )
             }
             if (!response.paused && response.items.isEmpty() && response.actions.isEmpty()) {
                 val quota = runCatching { api.quota() }.getOrNull()
