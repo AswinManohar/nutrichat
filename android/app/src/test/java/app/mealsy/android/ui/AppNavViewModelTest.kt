@@ -21,6 +21,7 @@ import app.mealsy.data.repo.HabitsRepository
 import app.mealsy.data.repo.Profile
 import app.mealsy.data.repo.ProfileRefresher
 import app.mealsy.data.repo.ProfileStore
+import app.mealsy.data.repo.SymptomsRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -194,6 +195,8 @@ class AppNavViewModelTest {
         cacheStore: HabitCacheStore = InMemoryHabitCacheStore(),
     ) = HabitsRepository(api, cacheStore, Json { ignoreUnknownKeys = true })
 
+    private fun symptomsRepository(api: FakeMealsyApi = FakeMealsyApi()) = SymptomsRepository(api)
+
     @Test
     fun `appMeta throws yields fail-open Ready`() =
         runTest {
@@ -207,6 +210,7 @@ class AppNavViewModelTest {
                     goalsRepository(),
                     profileRefresher(),
                     habitsRepository(),
+                    symptomsRepository(),
                 )
 
             viewModel.gateState.test {
@@ -235,6 +239,7 @@ class AppNavViewModelTest {
                     goalsRepository(),
                     profileRefresher(),
                     habitsRepository(),
+                    symptomsRepository(),
                 )
 
             viewModel.gateState.test {
@@ -260,6 +265,7 @@ class AppNavViewModelTest {
                     goalsRepository(),
                     profileRefresher(),
                     habitsRepository(),
+                    symptomsRepository(),
                 )
 
             viewModel.gateState.test {
@@ -284,6 +290,7 @@ class AppNavViewModelTest {
                     goalsRepository(),
                     profileRefresher(),
                     habitsRepository(),
+                    symptomsRepository(),
                 )
             atMinVm.gateState.test {
                 assertEquals(GateState.Checking, awaitItem())
@@ -303,6 +310,7 @@ class AppNavViewModelTest {
                     goalsRepository(),
                     profileRefresher(),
                     habitsRepository(),
+                    symptomsRepository(),
                 )
             aboveMinVm.gateState.test {
                 assertEquals(GateState.Checking, awaitItem())
@@ -329,6 +337,7 @@ class AppNavViewModelTest {
                     goalsRepository(goalsApi),
                     profileRefresher(authGateway),
                     habitsRepository(),
+                    symptomsRepository(),
                 )
 
             authGateway.sessionState.value = SessionState.SignedIn("user-1")
@@ -359,6 +368,7 @@ class AppNavViewModelTest {
                     goalsRepository(goalsApi),
                     profileRefresher(authGateway),
                     habitsRepository(),
+                    symptomsRepository(),
                 )
 
             authGateway.sessionState.value = SessionState.SignedIn("user-1")
@@ -381,6 +391,7 @@ class AppNavViewModelTest {
                     goalsRepository(goalsApi),
                     profileRefresher(authGateway),
                     habitsRepository(),
+                    symptomsRepository(),
                 )
 
             authGateway.sessionState.value = SessionState.SignedIn("user-1")
@@ -401,6 +412,7 @@ class AppNavViewModelTest {
                     goalsRepository(),
                     profileRefresher(),
                     habitsRepository(),
+                    symptomsRepository(),
                 )
 
             viewModel.onOnboardingComplete()
@@ -421,6 +433,7 @@ class AppNavViewModelTest {
                     goalsRepository(),
                     profileRefresher(gateway),
                     habitsRepository(),
+                    symptomsRepository(),
                 )
 
             gateway.sessionState.value = SessionState.SignedIn("user-1")
@@ -473,6 +486,7 @@ class AppNavViewModelTest {
                     goalsRepository(goalsApi),
                     profileRefresher(throwingGateway, errorReporter = errorReporter),
                     habitsRepository(),
+                    symptomsRepository(),
                 )
 
             authGateway.sessionState.value = SessionState.SignedIn("user-1")
@@ -531,6 +545,7 @@ class AppNavViewModelTest {
                 ),
                 profileRefresher(authGateway),
                 habitsRepo,
+                symptomsRepository(),
             )
             advanceUntilIdle()
 
@@ -584,6 +599,7 @@ class AppNavViewModelTest {
                 ),
                 profileRefresher(authGateway),
                 habitsRepo,
+                symptomsRepository(),
             )
             advanceUntilIdle()
 

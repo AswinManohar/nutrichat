@@ -3,9 +3,13 @@ package app.mealsy.android.ui.chat
 import android.graphics.Bitmap
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
+import app.mealsy.android.ui.symptoms.SymptomSaveError
 import app.mealsy.domain.CoachAction
 import app.mealsy.domain.ConfirmationCard
+import app.mealsy.domain.NewSymptomLog
 import app.mealsy.domain.PastelTone
+import app.mealsy.domain.SeverityBand
+import app.mealsy.domain.SymptomSuggestions
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharedFlow
@@ -82,6 +86,35 @@ sealed interface ChatMsg {
         val undone: Boolean = false,
         val undoing: Boolean = false,
     ) : ChatMsg
+
+    @Immutable
+    data class SymptomCard(
+        override val id: String,
+        override val timestampMillis: Long,
+        val action: CoachAction.SymptomLogged,
+        val severity: Int? = null,
+        val severityBand: String? = null,
+        val rating: Boolean = false,
+        val rateError: Boolean = false,
+        val undone: Boolean = false,
+        val undoing: Boolean = false,
+    ) : ChatMsg
+
+    @Immutable
+    data class SymptomProposalCard(
+        override val id: String,
+        override val timestampMillis: Long,
+        val action: CoachAction.SymptomProposed,
+        val dismissed: Boolean = false,
+        val saving: Boolean = false,
+        val saveError: SymptomSaveError? = null,
+        val loggedSymptomId: String? = null,
+        val loggedLabel: String? = null,
+        val loggedSeverity: Int? = null,
+        val loggedSeverityBand: String? = null,
+        val undone: Boolean = false,
+        val undoing: Boolean = false,
+    ) : ChatMsg
 }
 
 /** The lifecycle state of an inline [ChatMsg.Card], ported from `mealStore.ts`'s `stampResolvedCard`. */
@@ -146,6 +179,8 @@ class ChatViewModel
         val toasts: SharedFlow<String> = session.toasts
         val undoToast: StateFlow<UndoToast?> = session.undoToast
         val draftPrefill: StateFlow<String?> = session.draftPrefill
+        val symptomSeverityBands: StateFlow<List<SeverityBand>> = session.symptomSeverityBands
+        val symptomSuggestions: StateFlow<SymptomSuggestions?> = session.symptomSuggestions
 
         /**
          * Re-runs pending-card recovery for this screen open (see
@@ -215,6 +250,30 @@ class ChatViewModel
         ): Job? = session.submitFeedback(messageId, rating)
 
         fun undoRoutineCard(msgId: String): Job? = session.undoRoutineCard(msgId)
+
+        fun rateSymptomCard(
+            msgId: String,
+            severity: Int,
+            onSuccess: () -> Unit = {},
+        ): Job? = session.rateSymptomCard(msgId, severity, onSuccess)
+
+        fun undoSymptomCard(msgId: String): Job? = session.undoSymptomCard(msgId)
+
+        fun loadSymptomBandsIfNeeded() = session.loadSymptomBandsIfNeeded()
+
+        fun loadSymptomSuggestionsIfNeeded() = session.loadSymptomSuggestionsIfNeeded()
+
+        fun confirmProposalCard(
+            msgId: String,
+            entry: NewSymptomLog,
+            onSuccess: () -> Unit = {},
+        ): Job? = session.confirmProposalCard(msgId, entry, onSuccess)
+
+        fun dismissProposalCard(msgId: String) = session.dismissProposalCard(msgId)
+
+        fun clearProposalSaveError(msgId: String) = session.clearProposalSaveError(msgId)
+
+        fun undoProposalCard(msgId: String): Job? = session.undoProposalCard(msgId)
 
         fun setDraftPrefill(text: String?) = session.setDraftPrefill(text)
 

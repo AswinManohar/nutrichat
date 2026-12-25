@@ -10,6 +10,7 @@ import app.mealsy.data.repo.DayPoint
 import app.mealsy.data.repo.GoalsRepository
 import app.mealsy.data.repo.Profile
 import app.mealsy.data.repo.ProfileStore
+import app.mealsy.data.repo.SymptomsRepository
 import app.mealsy.data.repo.TodayRefreshSignal
 import app.mealsy.data.repo.TrendsRepository
 import app.mealsy.domain.Goals
@@ -174,6 +175,7 @@ class HomeViewModelTest {
                 profileStore = FakeProfileStore(profile),
                 todayRefreshSignal = TodayRefreshSignal(),
                 trendsRepository = TrendsRepository(api),
+                symptomsRepository = SymptomsRepository(api),
                 clock = clock,
             )
         return vm to api
@@ -464,6 +466,7 @@ class HomeViewModelTest {
                     profileStore = FakeProfileStore(Profile(firstName = "Alex")),
                     todayRefreshSignal = signal,
                     trendsRepository = TrendsRepository(api),
+                    symptomsRepository = SymptomsRepository(api),
                     clock = clockAtHour(13),
                 )
             assertFalse(vm.uiState.value.loading)
@@ -491,6 +494,7 @@ class HomeViewModelTest {
                 profileStore = FakeProfileStore(Profile(firstName = "Alex")),
                 todayRefreshSignal = TodayRefreshSignal(),
                 trendsRepository = TrendsRepository(api),
+                symptomsRepository = SymptomsRepository(api),
                 clock = clockAtHour(13),
             )
         assertTrue(vm.uiState.value.error)

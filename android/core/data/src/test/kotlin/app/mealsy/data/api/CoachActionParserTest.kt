@@ -173,6 +173,127 @@ class CoachActionParserTest {
     }
 
     @Test
+    fun `parses symptom_logged and drops malformed variants`() {
+        val raw =
+            listOf(
+                obj("""{"kind": "symptom_logged", "symptom_id": "sym-1", "label": "Headache"}"""),
+                obj("""{"kind": "symptom_logged", "symptom_id": "sym-2"}"""),
+                obj("""{"kind": "symptom_logged", "label": "   "}"""),
+            )
+
+        assertEquals(
+            listOf(
+                CoachAction.SymptomLogged(
+                    symptomId = "sym-1",
+                    label = "Headache",
+                ),
+            ),
+            parseCoachActions(raw),
+        )
+    }
+
+    @Test
+    fun `parses symptom_proposed with full fields and minimal null fallback`() {
+        val raw =
+            listOf(
+                obj(
+                    """
+                    {
+                      "kind": "symptom_proposed",
+                      "label": "Burpy",
+                      "severity": 3,
+                      "duration_min": 45,
+                      "body_region": "abdomen",
+                      "body_side": "front",
+                      "note": "Started after chips"
+                    }
+                    """.trimIndent(),
+                ),
+                obj(
+                    """
+                    {
+                      "kind": "symptom_proposed",
+                      "label": null,
+                      "severity": null,
+                      "duration_min": null,
+                      "body_region": null,
+                      "body_side": null,
+                      "note": null
+                    }
+                    """.trimIndent(),
+                ),
+                obj(
+                    """
+                    {
+                      "kind": "symptom_proposed",
+                      "label": "  ",
+                      "severity": 15,
+                      "duration_min": 0,
+                      "body_region": "",
+                      "body_side": 123,
+                      "note": "still keeps proposal"
+                    }
+                    """.trimIndent(),
+                ),
+            )
+
+        assertEquals(
+            listOf(
+                CoachAction.SymptomProposed(
+                    label = "Burpy",
+                    severity = 3,
+                    durationMin = 45,
+                    bodyRegion = "abdomen",
+                    bodySide = "front",
+                    note = "Started after chips",
+                ),
+                CoachAction.SymptomProposed(
+                    label = null,
+                    severity = null,
+                    durationMin = null,
+                    bodyRegion = null,
+                    bodySide = null,
+                    note = null,
+                ),
+                CoachAction.SymptomProposed(
+                    label = null,
+                    severity = null,
+                    durationMin = null,
+                    bodyRegion = null,
+                    bodySide = null,
+                    note = "still keeps proposal",
+                ),
+            ),
+            parseCoachActions(raw),
+        )
+    }
+
+    @Test
+    fun `parses symptom_proposed numeric boundaries and rejects non-int values`() {
+        val raw =
+            listOf(
+                obj("""{"kind": "symptom_proposed", "label": "Pain", "severity": 0, "duration_min": 1}"""),
+                obj("""{"kind": "symptom_proposed", "label": "Pain", "severity": 1, "duration_min": 10080}"""),
+                obj("""{"kind": "symptom_proposed", "label": "Pain", "severity": 10, "duration_min": 10081}"""),
+                obj("""{"kind": "symptom_proposed", "label": "Pain", "severity": 11, "duration_min": null}"""),
+                obj("""{"kind": "symptom_proposed", "label": "Pain", "severity": "3", "duration_min": "30"}"""),
+                obj("""{"kind": "symptom_proposed", "label": "Pain", "severity": 3.0, "duration_min": 15.0}"""),
+            )
+
+        assertEquals(
+            listOf(
+                CoachAction.SymptomProposed("Pain", severity = null, durationMin = 1, null, null, null),
+                CoachAction.SymptomProposed("Pain", severity = 1, durationMin = 10080, null, null, null),
+                CoachAction.SymptomProposed("Pain", severity = 10, durationMin = null, null, null, null),
+                CoachAction.SymptomProposed("Pain", severity = null, durationMin = null, null, null, null),
+                CoachAction.SymptomProposed("Pain", severity = null, durationMin = null, null, null, null),
+                CoachAction.SymptomProposed("Pain", severity = null, durationMin = null, null, null, null),
+            ),
+            parseCoachActions(raw),
+        )
+    }
+
+    @Test
     fun `parses memory_saved, memory_removed, and diet_setting_changed`() {
         val raw =
             listOf(

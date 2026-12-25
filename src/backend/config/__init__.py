@@ -162,6 +162,7 @@ class GlideConfig(BaseModel):
     model: str
     intent_min_probability: float = Field(ge=0.5, le=1.0)
     log_offer_min_probability: float = Field(ge=0.0, le=1.0)
+    symptom_offer_min_probability: float = Field(default=0.7, ge=0.0, le=1.0)
     log_offer_text: str = Field(min_length=1)
     request_timeout_s: float = Field(gt=0)
     warm_up_timeout_s: float = Field(gt=0)
@@ -189,6 +190,8 @@ class PromptsConfig(BaseModel):
     coaching_profile_rules: str
     coaching_habits_rules: str
     coaching_planning_rules: str
+    coaching_symptoms_rules: str
+    symptom_extract_system: str
     fact_extraction_system: str
     profile_curator_system: str
     log_habits_system: str
@@ -204,6 +207,41 @@ class FeaturesConfig(BaseModel):
     auto_decompose_enabled: bool = True
     habits_routines: bool = True
     meal_planning: bool = False
+    # Gates the coach's propose_symptom capability (agent/symptom_tools.py).
+    symptom_logging: bool = True
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class SymptomEntry(BaseModel):
+    """One curated symptom suggestion (see tunables.yaml `symptoms`)."""
+
+    slug: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class SeverityBand(BaseModel):
+    """One severity-band threshold (see tunables.yaml `symptoms.severity_bands`)."""
+
+    max: int = Field(ge=1, le=10)
+    band: str = Field(min_length=1)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class SymptomsConfig(BaseModel):
+    """Curated, nutrition-relevant symptom suggestions, grouped for the UI.
+
+    Not a clinical symptom catalog and not the only valid input: users and
+    the coach may log any free-text symptom, normalized via
+    agent/tools/symptoms.slugify().
+    """
+
+    catalog: dict[str, list[SymptomEntry]]
+    severity_bands: list[SeverityBand]
+    extract_timeout_s: float = Field(default=2.5, gt=0)
 
     model_config = ConfigDict(extra="forbid")
 
@@ -237,6 +275,7 @@ class Tunables(BaseModel):
     prompts: PromptsConfig
     features: FeaturesConfig
     upper_limits: dict[str, UpperLimitEntry]
+    symptoms: SymptomsConfig
 
     model_config = ConfigDict(extra="forbid")
 

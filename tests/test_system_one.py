@@ -25,9 +25,10 @@ _EVAL_CASES = Path(__file__).parent.parent / "eval" / "cases" / "intent_routing.
 def _body(
     probabilities: dict[str, float],
     reports_food: float = 0.03,
+    reports_symptom: float = 0.02,
     needs_guidance: float = 0.1,
 ) -> dict:
-    """A System One response body for the three routing questions."""
+    """A System One response body for the four routing questions."""
     top = max(probabilities, key=lambda k: probabilities[k])
     return {
         "model": "glide",
@@ -39,14 +40,19 @@ def _body(
                 "probabilities": probabilities,
             },
             "reports_food": {"type": "noul", "noul": reports_food, "confidence": 0.9},
+            "reports_symptom": {
+                "type": "noul",
+                "noul": reports_symptom,
+                "confidence": 0.9,
+            },
             "needs_guidance": {
                 "type": "noul",
                 "noul": needs_guidance,
                 "confidence": 0.8,
             },
         },
-        "usage": {"input_tokens": 700, "output_tokens": 3},
-        "token_usage": 703,
+        "usage": {"input_tokens": 700, "output_tokens": 4},
+        "token_usage": 704,
     }
 
 
@@ -104,7 +110,7 @@ async def test_coaching_and_other_share_a_handler():
     assert judgment.needs_guidance == pytest.approx(0.8)
 
 
-async def test_request_sends_only_the_message_and_the_three_questions():
+async def test_request_sends_only_the_message_and_the_four_questions():
     seen: list[httpx.Request] = []
     await _judge(
         _answering(
@@ -122,7 +128,29 @@ async def test_request_sends_only_the_message_and_the_three_questions():
     assert sent["model"] == "fastino/GLiDE"
     assert sent["state"] == {"message": "2 eggs and toast"}  # spec FR-015
     assert sent["questions"] == ROUTING_QUESTIONS
-    assert set(sent["questions"]) == {"intent", "reports_food", "needs_guidance"}
+    assert set(sent["questions"]) == {
+        "intent",
+        "reports_food",
+        "reports_symptom",
+        "needs_guidance",
+    }
+
+
+async def test_reports_symptom_probability_is_parsed():
+    judgment, failure = await _judge(
+        _answering(
+            _body(
+                {"log_meal": 0.92, "coaching": 0.05, "other": 0.03},
+                reports_food=0.98,
+                reports_symptom=0.87,
+            )
+        ),
+        "I had chips for breakfast and now I feel a bit burpy",
+    )
+
+    assert failure is None
+    assert judgment.intent == "log_meal"
+    assert judgment.reports_symptom == pytest.approx(0.87)
 
 
 async def test_unconfigured_returns_none_without_network(monkeypatch):

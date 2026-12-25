@@ -41,6 +41,22 @@ sealed interface CoachAction {
         val title: String,
     ) : CoachAction
 
+    /** A symptom occurrence was logged during the turn. */
+    data class SymptomLogged(
+        val symptomId: String,
+        val label: String,
+    ) : CoachAction
+
+    /** A symptom was detected and proposed for user confirmation before saving. */
+    data class SymptomProposed(
+        val label: String?,
+        val severity: Int?,
+        val durationMin: Int?,
+        val bodyRegion: String?,
+        val bodySide: String?,
+        val note: String?,
+    ) : CoachAction
+
     /** A preference fact was saved to the user's profile. */
     data class MemorySaved(
         val fact: String,

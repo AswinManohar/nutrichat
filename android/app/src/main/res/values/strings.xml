@@ -531,4 +531,138 @@
     <string name="plan_toast_toggle_failed">Could not update habit. Try again.</string>
     <string name="plan_toast_action_failed">Something went wrong. Try again.</string>
 
+    <!-- Entry points -->
+    <string name="home_symptoms">Symptoms</string>
+    <string name="home_symptoms_log">Log</string>
+    <string name="trends_symptoms">Symptoms</string>
+
+    <!-- Symptoms screen -->
+    <string name="symptoms_title">Symptoms</string>
+    <string name="symptoms_back">Back</string>
+    <string name="symptoms_add">Log a symptom</string>
+    <string name="symptoms_loading">Loading symptoms…</string>
+    <string name="symptoms_error">Could not load symptoms. Check your connection.</string>
+    <string name="symptoms_cancel">Cancel</string>
+    <string name="symptoms_hero_eyebrow">TODAY\'S CHECK-IN</string>
+    <plurals name="symptoms_hero_count">
+        <item quantity="zero">0 logged today</item>
+        <item quantity="one">1 logged today</item>
+        <item quantity="other">%1$d logged today</item>
+    </plurals>
+    <plurals name="symptoms_hero_unrated_nudge">
+        <item quantity="one">1 logged by Olli needs a 1–10 rating</item>
+        <item quantity="other">%1$d logged by Olli need a 1–10 rating</item>
+    </plurals>
+    <string name="symptoms_hero_avg_with_band">Average severity %1$s · %2$s</string>
+    <string name="symptoms_hero_avg_only">Average severity %1$s</string>
+    <string name="symptoms_hero_empty_sub">Nothing logged yet today</string>
+    <string name="symptoms_hero_quick_log">+ Log</string>
+    <string name="symptoms_week_day_description">%1$s %2$d</string>
+    <string name="symptoms_week_day_with_count_description">%1$s %2$d, %3$d logged</string>
+    <string name="symptoms_section_today">Today</string>
+    <string name="symptoms_section_recent">Recent</string>
+    <string name="symptoms_today_empty">No symptoms logged today.</string>
+    <string name="symptoms_day_empty">No symptoms logged on this day.</string>
+    <string name="symptoms_empty_title">No symptoms logged yet</string>
+    <string name="symptoms_empty_body">Track how you feel alongside meals so patterns are easier to spot.</string>
+    <string name="symptoms_empty_cta">Log a symptom</string>
+    <string name="symptoms_olli_tag">Olli</string>
+    <string name="symptoms_rate_cta">Rate 1–10</string>
+    <string name="symptoms_delete_action">Delete</string>
+    <string name="symptoms_deleted_toast">Removed \"%1$s\"</string>
+    <string name="symptoms_undo">Undo</string>
+    <string name="symptoms_toast_saved">Symptom saved</string>
+    <string name="symptoms_toast_updated">Symptom updated</string>
+    <string name="symptoms_toast_rated">Severity saved</string>
+    <string name="symptoms_toast_delete_failed">Could not remove symptom. Try again.</string>
+    <string name="symptoms_toast_action_failed">Something went wrong. Try again.</string>
+    <string name="symptoms_row_open_edit">Edit %1$s</string>
+    <string name="symptoms_row_severity_cd">Severity %1$d of 10</string>
+    <string name="symptoms_row_unrated_cd">Not rated yet</string>
+    <string name="symptoms_duration_short">%1$dm</string>
+
+    <!-- Log symptom sheet -->
+    <string name="log_symptom_date_confirm">Done</string>
+    <string name="log_symptom_when_today">Today</string>
+    <string name="log_symptom_when_yesterday">Yesterday</string>
+    <string name="log_symptom_when_pick_date">Pick date…</string>
+    <string name="log_symptom_time_now">Now</string>
+    <string name="log_symptom_time_clear">Clear time</string>
+    <string name="log_symptom_default_title">Severity</string>
+    <string name="log_symptom_severity_value">%1$d / 10</string>
+    <string name="log_symptom_scale_low">1 · Mild</string>
+    <string name="log_symptom_scale_mid">5 · Moderate</string>
+    <string name="log_symptom_scale_high">10 · Severe</string>
+    <string name="log_symptom_severity_cd">Symptom severity</string>
+    <string name="log_symptom_severity_state">%1$d of 10</string>
+    <string name="log_symptom_custom_placeholder">Or type another symptom…</string>
+    <string name="log_symptom_more_details">More details (body site, duration, note)</string>
+    <string name="log_symptom_body_region">BODY SITE</string>
+    <string name="log_symptom_body_side">SIDE</string>
+    <string name="log_symptom_duration">Duration</string>
+    <string name="log_symptom_duration_add">Add</string>
+    <string name="log_symptom_duration_clear">Clear</string>
+    <string name="log_symptom_duration_value">%1$d min</string>
+    <string name="log_symptom_duration_cd">Duration in minutes</string>
+    <string name="log_symptom_note_placeholder">Add a note (optional)</string>
+    <string name="log_symptom_save">Save symptom</string>
+    <string name="log_symptom_update">Save changes</string>
+    <string name="log_symptom_saving">Saving…</string>
+    <string name="log_symptom_error_label_blank">Pick or enter a symptom name.</string>
+    <string name="log_symptom_error_save_failed">Could not save symptom. Try again.</string>
+    <string name="log_symptom_unrated">Not rated</string>
+    <string name="log_symptom_when_cd">Date and time, %1$s</string>
+    <string name="log_symptom_details_expanded">Expanded</string>
+    <string name="log_symptom_details_collapsed">Collapsed</string>
+
+    <!-- Rate severity dialog -->
+    <string name="rate_symptom_save">Save rating</string>
+    <string name="rate_symptom_saving">Saving…</string>
+    <string name="rate_symptom_error">Could not save rating. Try again.</string>
+
+    <!-- Body regions & sides -->
+    <string name="body_region_head">Head</string>
+    <string name="body_region_face">Face</string>
+    <string name="body_region_neck">Neck</string>
+    <string name="body_region_shoulder">Shoulder</string>
+    <string name="body_region_arm">Arm</string>
+    <string name="body_region_hand">Hand</string>
+    <string name="body_region_chest">Chest</string>
+    <string name="body_region_abdomen">Abdomen</string>
+    <string name="body_region_pelvis">Pelvis</string>
+    <string name="body_region_upper_back">Upper back</string>
+    <string name="body_region_lower_back">Lower back</string>
+    <string name="body_region_hip">Hip</string>
+    <string name="body_region_leg">Leg</string>
+    <string name="body_region_knee">Knee</string>
+    <string name="body_region_foot">Foot</string>
+    <string name="body_region_whole_body">Whole body</string>
+    <string name="body_side_front">Front</string>
+    <string name="body_side_back">Back</string>
+    <string name="body_side_left">Left</string>
+    <string name="body_side_right">Right</string>
+    <string name="body_side_center">Center</string>
+
+    <!-- Chat: inline symptom logged card -->
+    <string name="chat_symptom_logged_eyebrow">Symptom logged by Olli</string>
+    <string name="chat_symptom_undone_eyebrow">Symptom undone</string>
+    <string name="chat_symptom_today_unrated">Today · No severity</string>
+    <string name="chat_symptom_rated_status">%1$d/10</string>
+    <string name="chat_symptom_rated_with_band">%1$d/10 · %2$s</string>
+    <string name="chat_symptom_removed_status">Removed</string>
+    <string name="chat_symptom_rate_cta">Rate 1–10</string>
+    <string name="chat_symptom_view_all">View symptoms</string>
+    <string name="chat_symptom_undo">Undo</string>
+    <string name="chat_symptom_undoing">Undoing…</string>
+
+    <!-- Chat: inline symptom proposal card -->
+    <string name="chat_symptom_proposal_eyebrow">Log this symptom?</string>
+    <string name="chat_symptom_proposal_default_label">Log a symptom</string>
+    <string name="chat_symptom_proposal_review_hint">Review &amp; rate before saving</string>
+    <string name="chat_symptom_proposal_log_cta">Log symptom</string>
+    <string name="chat_symptom_proposal_dismiss">Dismiss</string>
+    <string name="chat_symptom_dismissed_eyebrow">Symptom dismissed</string>
+    <string name="chat_symptom_dismissed_status">Not logged</string>
+    <string name="chat_symptom_proposal_logged_eyebrow">Symptom logged</string>
+
 </resources>

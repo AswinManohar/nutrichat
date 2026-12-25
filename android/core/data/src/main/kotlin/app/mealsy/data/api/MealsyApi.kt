@@ -216,4 +216,33 @@ interface MealsyApi {
         @Path("routine_id") routineId: String,
         @Body body: RoutineUpdateRequestDto,
     ): RoutineViewDto
+
+    // -----------------------------------------------------------------------
+    // Symptoms
+    // -----------------------------------------------------------------------
+
+    @POST("symptoms")
+    suspend fun createSymptom(
+        @Body body: CreateSymptomRequest,
+    ): SymptomLogDto
+
+    @GET("symptoms")
+    suspend fun listSymptoms(
+        @Query("start") start: String? = null,
+        @Query("end") end: String? = null,
+    ): List<SymptomLogDto>
+
+    @GET("symptoms/suggestions")
+    suspend fun symptomSuggestions(): SymptomSuggestionsDto
+
+    @PATCH("symptoms/{symptom_id}")
+    suspend fun updateSymptom(
+        @Path("symptom_id") symptomId: String,
+        @Body body: UpdateSymptomRequest,
+    ): SymptomLogDto
+
+    @DELETE("symptoms/{symptom_id}")
+    suspend fun deleteSymptom(
+        @Path("symptom_id") symptomId: String,
+    )
 }

@@ -61,6 +61,7 @@ import app.mealsy.android.design.theme.mealsyTween
 import app.mealsy.android.design.theme.motionDurationMs
 import app.mealsy.domain.CardItem
 import app.mealsy.domain.PastelTone
+import app.mealsy.domain.SeverityBand
 import kotlinx.coroutines.delay
 
 /** Width reserved on the left of coach bubbles for the mini Olli avatar anchor. */
@@ -122,6 +123,14 @@ internal fun ChatMessageRow(
     modifier: Modifier = Modifier,
     onOpenPlan: () -> Unit = {},
     onUndoRoutineCard: (String) -> Unit = {},
+    onOpenSymptoms: () -> Unit = {},
+    symptomSeverityBands: List<SeverityBand> = emptyList(),
+    onLoadSymptomBands: () -> Unit = {},
+    onRateSymptomCard: (String, Int, () -> Unit) -> Unit = { _, _, _ -> },
+    onUndoSymptomCard: (String) -> Unit = {},
+    onOpenSymptomProposal: (ChatMsg.SymptomProposalCard) -> Unit = {},
+    onDismissSymptomProposal: (String) -> Unit = {},
+    onUndoSymptomProposal: (String) -> Unit = {},
     isFirstInRun: Boolean = true,
     isLastInRun: Boolean = true,
     showTimestamp: Boolean = false,
@@ -334,6 +343,38 @@ internal fun ChatMessageRow(
                 RoutineActionCardRow(
                     msg = msg,
                     onOpenPlan = onOpenPlan,
+                    onUndo = onUndo,
+                )
+            }
+
+            is ChatMsg.SymptomCard -> {
+                val onUndo = remember(msg.id, onUndoSymptomCard) { { onUndoSymptomCard(msg.id) } }
+                val onRate =
+                    remember(msg.id, onRateSymptomCard) {
+                        { severity: Int, onSuccess: () -> Unit ->
+                            onRateSymptomCard(msg.id, severity, onSuccess)
+                        }
+                    }
+                SymptomActionCardRow(
+                    msg = msg,
+                    severityBands = symptomSeverityBands,
+                    onRequestBands = onLoadSymptomBands,
+                    onOpenSymptoms = onOpenSymptoms,
+                    onRate = onRate,
+                    onUndo = onUndo,
+                )
+            }
+
+            is ChatMsg.SymptomProposalCard -> {
+                val onOpenSheet = remember(msg, onOpenSymptomProposal) { { onOpenSymptomProposal(msg) } }
+                val onDismiss = remember(msg.id, onDismissSymptomProposal) { { onDismissSymptomProposal(msg.id) } }
+                val onUndo = remember(msg.id, onUndoSymptomProposal) { { onUndoSymptomProposal(msg.id) } }
+                SymptomProposalCardRow(
+                    msg = msg,
+                    severityBands = symptomSeverityBands,
+                    onOpenSheet = onOpenSheet,
+                    onDismiss = onDismiss,
+                    onOpenSymptoms = onOpenSymptoms,
                     onUndo = onUndo,
                 )
             }

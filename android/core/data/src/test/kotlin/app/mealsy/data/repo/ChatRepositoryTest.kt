@@ -892,6 +892,56 @@ class ChatRepositoryTest {
             )
         }
 
+    @Test
+    fun `paused Card response preserves symptom_proposed actions`() =
+        runBlocking {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "status": "confirm",
+                      "message": "Got it — chips. Log as breakfast?",
+                      "paused": true,
+                      "items": [
+                        {"food_name": "potato chips", "qty_g": 40, "kcal": 215, "protein_g": 2.6, "carbs_g": 21, "fat_g": 14, "fiber_g": 1.8, "fdc_id": 12345}
+                      ],
+                      "actions": [
+                        {
+                          "kind": "symptom_proposed",
+                          "label": "Burpy",
+                          "severity": 3,
+                          "duration_min": null,
+                          "body_region": "abdomen",
+                          "body_side": "front",
+                          "note": "after chips"
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+            )
+            val repository = buildRepository()
+
+            val result = repository.sendTurn("I had some chips for breakfast and now I feel a bit burpy")
+
+            assertTrue(result is TurnResult.Card)
+            val cardResult = result as TurnResult.Card
+            assertEquals("potato chips", cardResult.card.items.single().foodName)
+            assertEquals(
+                listOf(
+                    CoachAction.SymptomProposed(
+                        label = "Burpy",
+                        severity = 3,
+                        durationMin = null,
+                        bodyRegion = "abdomen",
+                        bodySide = "front",
+                        note = "after chips",
+                    ),
+                ),
+                cardResult.actions,
+            )
+        }
+
     private fun pausedCardBody(foodName: String = "egg"): String =
         """
         {

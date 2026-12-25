@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 
 /**
  * Resiliently parses raw `POST /meals/log` `actions` JSON objects into typed
@@ -28,6 +29,8 @@ private fun parseSingleCoachAction(obj: JsonObject): CoachAction? {
         "routine_saved" -> parseRoutineSaved(obj)
         "habit_logged" -> parseHabitLogged(obj)
         "habit_archived" -> parseHabitArchived(obj)
+        "symptom_logged" -> parseSymptomLogged(obj)
+        "symptom_proposed" -> parseSymptomProposed(obj)
         "memory_saved" -> parseMemorySaved(obj)
         "memory_removed" -> parseMemoryRemoved(obj)
         "diet_setting_changed" -> parseDietSettingChanged(obj)
@@ -83,6 +86,25 @@ private fun parseHabitArchived(obj: JsonObject): CoachAction.HabitArchived? {
     )
 }
 
+private fun parseSymptomLogged(obj: JsonObject): CoachAction.SymptomLogged? {
+    val symptomId = obj.nonBlankStringOrNull("symptom_id") ?: return null
+    val label = obj.nonBlankStringOrNull("label") ?: return null
+    return CoachAction.SymptomLogged(
+        symptomId = symptomId,
+        label = label,
+    )
+}
+
+private fun parseSymptomProposed(obj: JsonObject): CoachAction.SymptomProposed =
+    CoachAction.SymptomProposed(
+        label = obj.nonBlankStringOrNull("label"),
+        severity = obj.intOrNull("severity")?.takeIf { it in 1..10 },
+        durationMin = obj.intOrNull("duration_min")?.takeIf { it in 1..10080 },
+        bodyRegion = obj.nonBlankStringOrNull("body_region"),
+        bodySide = obj.nonBlankStringOrNull("body_side"),
+        note = obj.nonBlankStringOrNull("note"),
+    )
+
 private fun parseMemorySaved(obj: JsonObject): CoachAction.MemorySaved? {
     val fact = obj.nonBlankStringOrNull("fact") ?: return null
     val factKind = obj.nonBlankStringOrNull("fact_kind") ?: return null
@@ -112,4 +134,10 @@ private fun JsonObject.nonBlankStringOrNull(key: String): String? {
     val prim = this[key] as? JsonPrimitive ?: return null
     if (!prim.isString) return null
     return prim.contentOrNull?.takeIf { it.isNotBlank() }
+}
+
+private fun JsonObject.intOrNull(key: String): Int? {
+    val prim = this[key] as? JsonPrimitive ?: return null
+    if (prim.isString) return null
+    return prim.intOrNull
 }

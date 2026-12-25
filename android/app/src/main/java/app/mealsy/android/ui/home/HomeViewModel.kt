@@ -8,6 +8,7 @@ import app.mealsy.android.design.components.TagTone
 import app.mealsy.data.api.TodayResponse
 import app.mealsy.data.repo.DayPoint
 import app.mealsy.data.repo.ProfileStore
+import app.mealsy.data.repo.SymptomsRepository
 import app.mealsy.data.repo.TodayRefreshSignal
 import app.mealsy.data.repo.TrendsRepository
 import app.mealsy.domain.Goals
@@ -241,6 +242,7 @@ data class HomeUiState(
     val coachNote: HomeCoachNote? = null,
     val week: HomeWeek? = null,
     val weekUnavailable: Boolean = false,
+    val todaySymptomsCount: Int? = null,
 )
 
 /**
@@ -260,6 +262,7 @@ class HomeViewModel
         private val profileStore: ProfileStore,
         private val todayRefreshSignal: TodayRefreshSignal,
         private val trendsRepository: TrendsRepository,
+        private val symptomsRepository: SymptomsRepository,
         private val clock: Clock,
     ) : ViewModel() {
         private val _uiState = MutableStateFlow(HomeUiState())
@@ -299,14 +302,27 @@ class HomeViewModel
                 // calling the API/GoalsRepository directly) so a redundant concurrent
                 // load — e.g. this init load racing HomeScreen's synthetic ON_RESUME —
                 // joins the same in-flight request instead of duplicating it.
-                val (snapshot, profile, weekDays) =
+                val (snapshot, profile, weekDays, todaySymptomsCount) =
                     coroutineScope {
                         val snapshotDeferred = async { todayRepository.get() }
                         val profileDeferred = async { profileStore.get() }
                         val weekDeferred = async { loadWeekDays() }
-                        Triple(snapshotDeferred.await(), profileDeferred.await(), weekDeferred.await())
+                        val symptomsDeferred = async { loadTodaySymptomsCount() }
+                        HomeLoadResult(
+                            snapshot = snapshotDeferred.await(),
+                            profile = profileDeferred.await(),
+                            weekDays = weekDeferred.await(),
+                            todaySymptomsCount = symptomsDeferred.await(),
+                        )
                     }
-                _uiState.value = buildState(snapshot.today, snapshot.goals, profile?.firstName, weekDays)
+                _uiState.value =
+                    buildState(
+                        snapshot.today,
+                        snapshot.goals,
+                        profile?.firstName,
+                        weekDays,
+                        todaySymptomsCount,
+                    )
             } catch (exc: CancellationException) {
                 throw exc
             } catch (exc: IOException) {
@@ -333,11 +349,26 @@ class HomeViewModel
                 null
             }
 
+        /**
+         * Today's symptom count, or `null` when the fetch fails so Home stays
+         * usable with its quiet "Log" trailing label.
+         */
+        private suspend fun loadTodaySymptomsCount(): Int? =
+            try {
+                symptomsRepository.refreshTodayCount(LocalDate.now(clock))
+            } catch (exc: CancellationException) {
+                throw exc
+            } catch (exc: Exception) {
+                Log.w(TAG, "today symptoms count failed: ${exc::class.simpleName}: ${exc.message}")
+                symptomsRepository.todayCount.value
+            }
+
         private fun buildState(
             today: TodayResponse,
             goals: Goals?,
             firstName: String?,
             weekDays: List<DayPoint>?,
+            todaySymptomsCount: Int?,
         ): HomeUiState {
             val mindful = goals == null || goals.trackingMode == "mindful" || goals.kcalGoal == null
             val kcalGoal = goals?.kcalGoal
@@ -418,8 +449,16 @@ class HomeViewModel
                 coachNote = coachNote,
                 week = weekDays?.let { buildHomeWeek(it, goals, mindful, LocalDate.now(clock)) },
                 weekUnavailable = weekDays == null,
+                todaySymptomsCount = todaySymptomsCount,
             )
         }
+
+        private data class HomeLoadResult(
+            val snapshot: app.mealsy.android.data.TodaySnapshot,
+            val profile: app.mealsy.data.repo.Profile?,
+            val weekDays: List<DayPoint>?,
+            val todaySymptomsCount: Int?,
+        )
 
         private fun dayPartOf(hour: Int): DayPart =
             when {

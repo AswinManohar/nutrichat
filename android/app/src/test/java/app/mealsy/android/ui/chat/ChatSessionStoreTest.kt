@@ -1,5 +1,6 @@
 package app.mealsy.android.ui.chat
 
+import app.mealsy.android.ui.symptoms.SymptomSaveError
 import app.mealsy.android.util.ConnectivityObserver
 import app.mealsy.data.api.AuthInterceptor
 import app.mealsy.data.api.MealsyApi
@@ -14,8 +15,13 @@ import app.mealsy.data.repo.ChatRepository
 import app.mealsy.data.repo.HabitsRepository
 import app.mealsy.data.repo.MyMealsRefreshSignal
 import app.mealsy.data.repo.MyMealsRepository
+import app.mealsy.data.repo.SymptomsRepository
 import app.mealsy.data.repo.TodayRefreshSignal
+import app.mealsy.domain.BodyRegion
+import app.mealsy.domain.BodySide
+import app.mealsy.domain.BodySite
 import app.mealsy.domain.CoachAction
+import app.mealsy.domain.NewSymptomLog
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +56,8 @@ import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 private class RoutineTestConnectivity : ConnectivityObserver {
     override val isOnline: Flow<Boolean> = flowOf(true)
@@ -135,6 +143,14 @@ class ChatSessionStoreTest {
         authGateway: RoutineTestAuthGateway = RoutineTestAuthGateway(),
         clock: Clock = fixedClock,
     ): Pair<ChatSessionStore, HabitsRepository> {
+        val (store, habitsRepo, _) = buildFixtureWithSymptoms(authGateway, clock)
+        return store to habitsRepo
+    }
+
+    private fun buildFixtureWithSymptoms(
+        authGateway: RoutineTestAuthGateway = RoutineTestAuthGateway(),
+        clock: Clock = fixedClock,
+    ): Triple<ChatSessionStore, HabitsRepository, SymptomsRepository> {
         val api = buildApi()
         val todaySignal = TodayRefreshSignal()
         val chatRepo =
@@ -146,18 +162,20 @@ class ChatSessionStoreTest {
                 todayRefreshSignal = todaySignal,
             )
         val habitsRepo = HabitsRepository(api, fakeHabitCacheStore(), json)
+        val symptomsRepo = SymptomsRepository(api, clock)
         val store =
             ChatSessionStore(
                 repository = chatRepo,
                 connectivity = RoutineTestConnectivity(),
                 myMealsRepository = MyMealsRepository(api, todaySignal, MyMealsRefreshSignal()),
                 habitsRepository = habitsRepo,
+                symptomsRepository = symptomsRepo,
                 droppedLogStore = RoutineTestDroppedStore(),
                 sessionManager = SessionManager(authGateway),
                 scope = CoroutineScope(Dispatchers.Unconfined),
                 clock = clock,
             )
-        return store to habitsRepo
+        return Triple(store, habitsRepo, symptomsRepo)
     }
 
     @Test
@@ -335,6 +353,195 @@ class ChatSessionStoreTest {
         }
 
     @Test
+    fun `symptom_logged appends SymptomCard, supports rating via PATCH, and undo via DELETE`() =
+        runBlocking {
+            val requests = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        requests.add("${request.method} $path")
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_LOGGED_REPLY)
+                            request.method == "PATCH" && path == "/symptoms/sym-1" -> {
+                                assertEquals("{\"severity\":7}", request.body.readUtf8())
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_RATED_BODY)
+                            }
+                            request.method == "DELETE" && path == "/symptoms/sym-1" ->
+                                MockResponse().setResponseCode(204)
+                            path.startsWith("/symptoms?") ->
+                                MockResponse().setResponseCode(200).setBody("[]")
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+            store.send("My head is pounding").join()
+            store.lastSymptomsRefreshJob.join()
+
+            val card = store.messages.value.last() as ChatMsg.SymptomCard
+            assertEquals("sym-1", card.action.symptomId)
+            assertEquals("Headache", card.action.label)
+            assertNull(card.severity)
+            assertTrue(requests.any { it.startsWith("GET /symptoms?start=") })
+
+            store.rateSymptomCard(card.id, 7)?.join()
+            val rated = store.messages.value.last() as ChatMsg.SymptomCard
+            assertEquals(7, rated.severity)
+            assertEquals("severe", rated.severityBand)
+            assertFalse(rated.rating)
+
+            store.undoSymptomCard(card.id)?.join()
+            val undone = store.messages.value.last() as ChatMsg.SymptomCard
+            assertTrue(undone.undone)
+            assertFalse(undone.undoing)
+            assertNull(store.undoSymptomCard(card.id))
+            assertTrue(requests.contains("PATCH /symptoms/sym-1"))
+            assertTrue(requests.contains("DELETE /symptoms/sym-1"))
+        }
+
+    @Test
+    fun `rateSymptomCard bails out while undo is in flight or completed`() =
+        runBlocking {
+            val deleteEntered = CountDownLatch(1)
+            val deleteRelease = CountDownLatch(1)
+            val patchCalls = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_LOGGED_REPLY)
+                            request.method == "PATCH" && path == "/symptoms/sym-1" -> {
+                                patchCalls.add(path)
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_RATED_BODY)
+                            }
+                            request.method == "DELETE" && path == "/symptoms/sym-1" -> {
+                                deleteEntered.countDown()
+                                deleteRelease.await(5, TimeUnit.SECONDS)
+                                MockResponse().setResponseCode(204)
+                            }
+                            path.startsWith("/symptoms?") ->
+                                MockResponse().setResponseCode(200).setBody("[]")
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+            store.send("My head is pounding").join()
+            store.lastSymptomsRefreshJob.join()
+
+            val card = store.messages.value.last() as ChatMsg.SymptomCard
+            var rateSucceeded = false
+            val undoJob = store.undoSymptomCard(card.id)
+            assertNotNull(undoJob)
+            assertTrue(deleteEntered.await(5, TimeUnit.SECONDS))
+
+            assertNull(store.rateSymptomCard(card.id, 8) { rateSucceeded = true })
+            deleteRelease.countDown()
+            undoJob!!.join()
+
+            assertNull(store.rateSymptomCard(card.id, 8) { rateSucceeded = true })
+            assertFalse(rateSucceeded)
+            assertTrue(patchCalls.isEmpty())
+            assertTrue((store.messages.value.last() as ChatMsg.SymptomCard).undone)
+        }
+
+    @Test
+    fun `undoSymptomCard bails out while rateSymptomCard is in flight`() =
+        runBlocking {
+            val patchEntered = CountDownLatch(1)
+            val patchRelease = CountDownLatch(1)
+            val deleteCalls = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_LOGGED_REPLY)
+                            request.method == "PATCH" && path == "/symptoms/sym-1" -> {
+                                patchEntered.countDown()
+                                patchRelease.await(5, TimeUnit.SECONDS)
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_RATED_BODY)
+                            }
+                            request.method == "DELETE" && path == "/symptoms/sym-1" -> {
+                                deleteCalls.add(path)
+                                MockResponse().setResponseCode(204)
+                            }
+                            path.startsWith("/symptoms?") ->
+                                MockResponse().setResponseCode(200).setBody("[]")
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+            store.send("My head is pounding").join()
+            store.lastSymptomsRefreshJob.join()
+
+            val card = store.messages.value.last() as ChatMsg.SymptomCard
+            var rateSucceeded = false
+            val rateJob = store.rateSymptomCard(card.id, 7) { rateSucceeded = true }
+            assertNotNull(rateJob)
+            assertTrue(patchEntered.await(5, TimeUnit.SECONDS))
+
+            assertNull(store.undoSymptomCard(card.id))
+            patchRelease.countDown()
+            rateJob!!.join()
+
+            assertTrue(rateSucceeded)
+            assertTrue(deleteCalls.isEmpty())
+            val after = store.messages.value.last() as ChatMsg.SymptomCard
+            assertEquals(7, after.severity)
+            assertFalse(after.undone)
+        }
+
+    @Test
+    fun `symptom undo failure clears undoing so user can retry`() =
+        runBlocking {
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_LOGGED_REPLY)
+                            request.method == "DELETE" && path == "/symptoms/sym-1" ->
+                                MockResponse().setResponseCode(500)
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+            store.send("My head is pounding").join()
+
+            val card = store.messages.value.last() as ChatMsg.SymptomCard
+            store.undoSymptomCard(card.id)?.join()
+
+            val afterFail = store.messages.value.last() as ChatMsg.SymptomCard
+            assertFalse(afterFail.undone)
+            assertFalse(afterFail.undoing)
+        }
+
+    @Test
     fun `unknown future action does not emit a RoutineCard or trigger habits refresh`() =
         runBlocking {
             val habitRequests = CopyOnWriteArrayList<String>()
@@ -362,6 +569,450 @@ class ChatSessionStoreTest {
             assertEquals(2, store.messages.value.size)
             assertTrue(store.messages.value.none { it is ChatMsg.RoutineCard })
             assertTrue(habitRequests.isEmpty())
+        }
+
+    @Test
+    fun `mixed Card turn with symptom_proposed appends both confirm Card and SymptomProposalCard`() =
+        runBlocking {
+            val symptomRequests = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        if (path.startsWith("/symptoms")) symptomRequests.add("${request.method} $path")
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(MIXED_CARD_AND_PROPOSAL_REPLY)
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+
+            store.send("I had some chips for breakfast and now I feel a bit burpy").join()
+
+            val msgs = store.messages.value
+            assertEquals(3, msgs.size)
+            assertTrue(msgs[0] is ChatMsg.User)
+            assertTrue(msgs[1] is ChatMsg.Card)
+            val proposal = msgs[2] as ChatMsg.SymptomProposalCard
+            assertEquals(
+                CoachAction.SymptomProposed(
+                    label = "Burpy",
+                    severity = 3,
+                    durationMin = 20,
+                    bodyRegion = "abdomen",
+                    bodySide = "front",
+                    note = "after chips",
+                ),
+                proposal.action,
+            )
+            assertFalse(proposal.dismissed)
+            assertNull(proposal.loggedSymptomId)
+            // Nothing is written or fetched until the user confirms.
+            assertTrue(symptomRequests.isEmpty())
+        }
+
+    @Test
+    fun `Reply turn with symptom_proposed appends SymptomProposalCard below Coach bubble`() =
+        runBlocking {
+            val symptomRequests = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        if (path.startsWith("/symptoms")) symptomRequests.add("${request.method} $path")
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_PROPOSED_REPLY)
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+
+            store.send("My stomach feels uneasy").join()
+
+            val msgs = store.messages.value
+            assertEquals(3, msgs.size)
+            assertTrue(msgs[0] is ChatMsg.User)
+            assertTrue(msgs[1] is ChatMsg.Coach)
+            val proposal = msgs[2] as ChatMsg.SymptomProposalCard
+            assertEquals("Bloating", proposal.action.label)
+            assertNull(proposal.action.severity)
+            assertTrue(symptomRequests.isEmpty())
+        }
+
+    @Test
+    fun `confirmProposalCard posts symptom, flips card to logged, refreshes todayCount, and guards double submit`() =
+        runBlocking {
+            val requests = CopyOnWriteArrayList<String>()
+            val postBody = java.util.concurrent.atomic.AtomicReference<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        requests.add("${request.method} $path")
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_PROPOSED_REPLY)
+                            request.method == "POST" && path == "/symptoms" -> {
+                                postBody.set(request.body.readUtf8())
+                                MockResponse().setResponseCode(201).setBody(CREATED_PROPOSAL_SYMPTOM_BODY)
+                            }
+                            path.startsWith("/symptoms?start=") ->
+                                MockResponse().setResponseCode(200).setBody("[$CREATED_PROPOSAL_SYMPTOM_BODY]")
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _, symptomsRepo) = buildFixtureWithSymptoms()
+            store.attach().join()
+            store.send("My stomach feels uneasy").join()
+
+            val proposal = store.messages.value.last() as ChatMsg.SymptomProposalCard
+            var sheetClosed = false
+            store.confirmProposalCard(
+                msgId = proposal.id,
+                entry =
+                    NewSymptomLog(
+                        label = "Bloating",
+                        severity = 6,
+                        durationMin = 30,
+                        bodySites = listOf(BodySite(BodyRegion.Abdomen, BodySide.Front)),
+                        note = "after breakfast",
+                    ),
+                onSuccess = { sheetClosed = true },
+            )?.join()
+
+            assertTrue(sheetClosed)
+            assertTrue(postBody.get().orEmpty().contains("\"label\":\"Bloating\""))
+            assertTrue(postBody.get().orEmpty().contains("\"severity\":6"))
+            assertTrue(requests.contains("POST /symptoms"))
+            assertTrue(requests.contains("GET /symptoms?start=2026-12-14&end=2026-12-14"))
+            assertEquals(1, symptomsRepo.todayCount.value)
+
+            val logged = store.messages.value.last() as ChatMsg.SymptomProposalCard
+            assertEquals("sym-9", logged.loggedSymptomId)
+            assertEquals("Bloating", logged.loggedLabel)
+            assertEquals(6, logged.loggedSeverity)
+            assertEquals("moderate", logged.loggedSeverityBand)
+            assertFalse(logged.saving)
+            assertNull(logged.saveError)
+
+            // Double-submit after logging is a no-op.
+            assertNull(store.confirmProposalCard(proposal.id, NewSymptomLog(label = "Bloating", severity = 6)))
+        }
+
+    @Test
+    fun `dismissProposalCard makes zero network calls and marks card dismissed`() =
+        runBlocking {
+            val symptomRequests = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        if (path.startsWith("/symptoms")) symptomRequests.add("${request.method} $path")
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_PROPOSED_REPLY)
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+            store.send("My stomach feels uneasy").join()
+
+            val proposal = store.messages.value.last() as ChatMsg.SymptomProposalCard
+            store.dismissProposalCard(proposal.id)
+
+            val dismissed = store.messages.value.last() as ChatMsg.SymptomProposalCard
+            assertTrue(dismissed.dismissed)
+            assertNull(dismissed.loggedSymptomId)
+            assertTrue(symptomRequests.isEmpty())
+            assertNull(store.confirmProposalCard(proposal.id, NewSymptomLog(label = "Bloating", severity = 4)))
+        }
+
+    @Test
+    fun `undoProposalCard deletes created symptom, refreshes todayCount, and flips card to undone`() =
+        runBlocking {
+            val requests = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        requests.add("${request.method} $path")
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_PROPOSED_REPLY)
+                            request.method == "POST" && path == "/symptoms" ->
+                                MockResponse().setResponseCode(201).setBody(CREATED_PROPOSAL_SYMPTOM_BODY)
+                            request.method == "DELETE" && path == "/symptoms/sym-9" ->
+                                MockResponse().setResponseCode(204)
+                            path.startsWith("/symptoms?start=") -> {
+                                val countBody =
+                                    if (requests.contains("DELETE /symptoms/sym-9")) {
+                                        "[]"
+                                    } else {
+                                        "[$CREATED_PROPOSAL_SYMPTOM_BODY]"
+                                    }
+                                MockResponse().setResponseCode(200).setBody(countBody)
+                            }
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _, symptomsRepo) = buildFixtureWithSymptoms()
+            store.attach().join()
+            store.send("My stomach feels uneasy").join()
+
+            val proposal = store.messages.value.last() as ChatMsg.SymptomProposalCard
+            store.confirmProposalCard(proposal.id, NewSymptomLog(label = "Bloating", severity = 6))?.join()
+            assertEquals(1, symptomsRepo.todayCount.value)
+
+            store.undoProposalCard(proposal.id)?.join()
+
+            assertTrue(requests.contains("DELETE /symptoms/sym-9"))
+            assertEquals(0, symptomsRepo.todayCount.value)
+            val undone = store.messages.value.last() as ChatMsg.SymptomProposalCard
+            assertTrue(undone.undone)
+            assertFalse(undone.undoing)
+            assertNull(store.undoProposalCard(proposal.id))
+        }
+
+    @Test
+    fun `confirmProposalCard sets saveError on IOException and retry succeeds`() =
+        runBlocking {
+            val postAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_PROPOSED_REPLY)
+                            request.method == "POST" && path == "/symptoms" -> {
+                                if (postAttempts.incrementAndGet() == 1) {
+                                    MockResponse().setSocketPolicy(
+                                        okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST,
+                                    )
+                                } else {
+                                    MockResponse().setResponseCode(201).setBody(CREATED_PROPOSAL_SYMPTOM_BODY)
+                                }
+                            }
+                            path.startsWith("/symptoms?start=") ->
+                                MockResponse().setResponseCode(200).setBody("[$CREATED_PROPOSAL_SYMPTOM_BODY]")
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _, symptomsRepo) = buildFixtureWithSymptoms()
+            store.attach().join()
+            store.send("My stomach feels uneasy").join()
+
+            val proposal = store.messages.value.last() as ChatMsg.SymptomProposalCard
+            val entry = NewSymptomLog(label = "Bloating", severity = 6)
+
+            store.confirmProposalCard(proposal.id, entry)?.join()
+            val afterFail = store.messages.value.last() as ChatMsg.SymptomProposalCard
+            assertFalse(afterFail.saving)
+            assertEquals(SymptomSaveError.SaveFailed, afterFail.saveError)
+            assertNull(afterFail.loggedSymptomId)
+            assertTrue(store.offline.value)
+
+            store.confirmProposalCard(proposal.id, entry)?.join()
+            val afterRetry = store.messages.value.last() as ChatMsg.SymptomProposalCard
+            assertFalse(afterRetry.saving)
+            assertNull(afterRetry.saveError)
+            assertEquals("sym-9", afterRetry.loggedSymptomId)
+            assertFalse(store.offline.value)
+            assertEquals(1, symptomsRepo.todayCount.value)
+        }
+
+    @Test
+    fun `dismissProposalCard is ignored while confirmProposalCard is in flight`() =
+        runBlocking {
+            val postEntered = CountDownLatch(1)
+            val postRelease = CountDownLatch(1)
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_PROPOSED_REPLY)
+                            request.method == "POST" && path == "/symptoms" -> {
+                                postEntered.countDown()
+                                postRelease.await(5, TimeUnit.SECONDS)
+                                MockResponse().setResponseCode(201).setBody(CREATED_PROPOSAL_SYMPTOM_BODY)
+                            }
+                            path.startsWith("/symptoms?start=") ->
+                                MockResponse().setResponseCode(200).setBody("[$CREATED_PROPOSAL_SYMPTOM_BODY]")
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+            store.send("My stomach feels uneasy").join()
+
+            val proposal = store.messages.value.last() as ChatMsg.SymptomProposalCard
+            val saveJob = store.confirmProposalCard(proposal.id, NewSymptomLog(label = "Bloating", severity = 6))
+            assertNotNull(saveJob)
+            assertTrue(postEntered.await(5, TimeUnit.SECONDS))
+
+            store.dismissProposalCard(proposal.id)
+            val midFlight = store.messages.value.last() as ChatMsg.SymptomProposalCard
+            assertFalse(midFlight.dismissed)
+            assertTrue(midFlight.saving)
+
+            postRelease.countDown()
+            saveJob!!.join()
+
+            val after = store.messages.value.last() as ChatMsg.SymptomProposalCard
+            assertFalse(after.dismissed)
+            assertEquals("sym-9", after.loggedSymptomId)
+        }
+
+    @Test
+    fun `session reset during in-flight confirm, undo, and suggestions does not leak state or toasts`() =
+        runBlocking {
+            val postEntered = CountDownLatch(1)
+            val postRelease = CountDownLatch(1)
+            val deleteEntered = CountDownLatch(1)
+            val deleteRelease = CountDownLatch(1)
+            val suggestionsEntered = CountDownLatch(1)
+            val suggestionsRelease = CountDownLatch(1)
+            val countRequests = java.util.concurrent.atomic.AtomicInteger(0)
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_PROPOSED_REPLY)
+                            request.method == "POST" && path == "/symptoms" -> {
+                                postEntered.countDown()
+                                postRelease.await(5, TimeUnit.SECONDS)
+                                MockResponse().setResponseCode(201).setBody(CREATED_PROPOSAL_SYMPTOM_BODY)
+                            }
+                            request.method == "DELETE" && path == "/symptoms/sym-9" -> {
+                                deleteEntered.countDown()
+                                deleteRelease.await(5, TimeUnit.SECONDS)
+                                MockResponse().setResponseCode(204)
+                            }
+                            path == "/symptoms/suggestions" -> {
+                                suggestionsEntered.countDown()
+                                suggestionsRelease.await(5, TimeUnit.SECONDS)
+                                MockResponse().setResponseCode(200).setBody(SAMPLE_SUGGESTIONS_BODY)
+                            }
+                            path.startsWith("/symptoms?start=") -> {
+                                countRequests.incrementAndGet()
+                                MockResponse().setResponseCode(200).setBody("[]")
+                            }
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            // 1. Reset during in-flight confirmProposalCard
+            val authConfirm = RoutineTestAuthGateway(SessionState.SignedIn("user-1"))
+            val (storeConfirm, _, repoConfirm) = buildFixtureWithSymptoms(authGateway = authConfirm)
+            storeConfirm.attach().join()
+            storeConfirm.send("My stomach feels uneasy").join()
+            val proposalConfirm = storeConfirm.messages.value.last() as ChatMsg.SymptomProposalCard
+            val confirmToast = async { withTimeoutOrNull(250) { storeConfirm.toasts.first() } }
+            yield()
+            val confirmJob = storeConfirm.confirmProposalCard(proposalConfirm.id, NewSymptomLog(label = "Bloating", severity = 6))
+            assertTrue(postEntered.await(5, TimeUnit.SECONDS))
+            authConfirm.sessionState.value = SessionState.SignedIn("user-2")
+            postRelease.countDown()
+            confirmJob!!.join()
+            assertNull(confirmToast.await())
+            assertTrue(storeConfirm.messages.value.isEmpty())
+            assertNull(repoConfirm.todayCount.value)
+            assertEquals(0, countRequests.get())
+
+            // 2. Reset during in-flight undoProposalCard
+            val authUndo = RoutineTestAuthGateway(SessionState.SignedIn("user-1"))
+            val (storeUndo, _, repoUndo) = buildFixtureWithSymptoms(authGateway = authUndo)
+            storeUndo.attach().join()
+            storeUndo.send("My stomach feels uneasy").join()
+            val proposalUndo = storeUndo.messages.value.last() as ChatMsg.SymptomProposalCard
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            request.method == "POST" && path == "/symptoms" ->
+                                MockResponse().setResponseCode(201).setBody(CREATED_PROPOSAL_SYMPTOM_BODY)
+                            request.method == "DELETE" && path == "/symptoms/sym-9" -> {
+                                deleteEntered.countDown()
+                                deleteRelease.await(5, TimeUnit.SECONDS)
+                                MockResponse().setResponseCode(204)
+                            }
+                            path == "/symptoms/suggestions" -> {
+                                suggestionsEntered.countDown()
+                                suggestionsRelease.await(5, TimeUnit.SECONDS)
+                                MockResponse().setResponseCode(200).setBody(SAMPLE_SUGGESTIONS_BODY)
+                            }
+                            path.startsWith("/symptoms?start=") -> {
+                                countRequests.incrementAndGet()
+                                MockResponse().setResponseCode(200).setBody("[$CREATED_PROPOSAL_SYMPTOM_BODY]")
+                            }
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+            storeUndo.confirmProposalCard(proposalUndo.id, NewSymptomLog(label = "Bloating", severity = 6))?.join()
+            val countsBeforeUndo = countRequests.get()
+            val undoToast = async { withTimeoutOrNull(250) { storeUndo.toasts.first() } }
+            yield()
+            val undoJob = storeUndo.undoProposalCard(proposalUndo.id)
+            assertTrue(deleteEntered.await(5, TimeUnit.SECONDS))
+            authUndo.sessionState.value = SessionState.SignedIn("user-2")
+            deleteRelease.countDown()
+            undoJob!!.join()
+            assertNull(undoToast.await())
+            assertTrue(storeUndo.messages.value.isEmpty())
+            assertEquals(countsBeforeUndo, countRequests.get())
+            assertEquals(1, repoUndo.todayCount.value)
+
+            // 3. Reset during in-flight loadSymptomSuggestionsIfNeeded
+            val suggestionsJob = storeUndo.loadSymptomSuggestionsIfNeeded()
+            assertNotNull(suggestionsJob)
+            assertTrue(suggestionsEntered.await(5, TimeUnit.SECONDS))
+            authUndo.sessionState.value = SessionState.SignedIn("user-3")
+            suggestionsRelease.countDown()
+            suggestionsJob!!.join()
+            assertNull(storeUndo.symptomSuggestions.value)
+            assertTrue(storeUndo.symptomSeverityBands.value.isEmpty())
         }
 
     @Test
@@ -490,6 +1141,115 @@ class ChatSessionStoreTest {
                 {"kind": "sleep_logged", "hours": 8.0},
                 {"kind": "memory_saved", "fact": "Sleeps 8 hours", "fact_kind": "preference"}
               ]
+            }
+            """.trimIndent()
+
+        val SYMPTOM_LOGGED_REPLY =
+            """
+            {
+              "status": "success",
+              "message": "I logged your headache for today.",
+              "paused": false,
+              "items": [],
+              "actions": [
+                {"kind": "symptom_logged", "symptom_id": "sym-1", "label": "Headache"}
+              ]
+            }
+            """.trimIndent()
+
+        val SYMPTOM_RATED_BODY =
+            """
+            {
+              "symptom_id": "sym-1",
+              "symptom_slug": "headache",
+              "label": "Headache",
+              "severity": 7,
+              "severity_band": "severe",
+              "logged_on": "2026-12-14",
+              "logged_at_time": "12:40:00",
+              "duration_min": null,
+              "body_sites": [],
+              "note": null,
+              "source": "coach"
+            }
+            """.trimIndent()
+
+        val MIXED_CARD_AND_PROPOSAL_REPLY =
+            """
+            {
+              "status": "success",
+              "message": "Got it — potato chips. Log as breakfast?",
+              "paused": true,
+              "items": [
+                {
+                  "food_name": "potato chips",
+                  "qty_g": 40,
+                  "kcal": 215,
+                  "protein_g": 2.6,
+                  "carbs_g": 21,
+                  "fat_g": 14,
+                  "fiber_g": 1.8,
+                  "fdc_id": 12345
+                }
+              ],
+              "actions": [
+                {
+                  "kind": "symptom_proposed",
+                  "label": "Burpy",
+                  "severity": 3,
+                  "duration_min": 20,
+                  "body_region": "abdomen",
+                  "body_side": "front",
+                  "note": "after chips"
+                }
+              ]
+            }
+            """.trimIndent()
+
+        val SYMPTOM_PROPOSED_REPLY =
+            """
+            {
+              "status": "success",
+              "message": "Sorry your stomach feels off. Want to log bloating?",
+              "paused": false,
+              "items": [],
+              "actions": [
+                {
+                  "kind": "symptom_proposed",
+                  "label": "Bloating",
+                  "severity": null,
+                  "duration_min": null,
+                  "body_region": null,
+                  "body_side": null,
+                  "note": null
+                }
+              ]
+            }
+            """.trimIndent()
+
+        val CREATED_PROPOSAL_SYMPTOM_BODY =
+            """
+            {
+              "symptom_id": "sym-9",
+              "symptom_slug": "bloating",
+              "label": "Bloating",
+              "severity": 6,
+              "severity_band": "moderate",
+              "logged_on": "2026-12-14",
+              "logged_at_time": "10:00:00",
+              "duration_min": 30,
+              "body_sites": [{"region": "abdomen", "side": "front"}],
+              "note": "after breakfast",
+              "source": "app"
+            }
+            """.trimIndent()
+
+        val SAMPLE_SUGGESTIONS_BODY =
+            """
+            {
+              "recent": [{"slug": "bloating", "label": "Bloating"}],
+              "catalog": {},
+              "severity_bands": [{"band": "mild", "min": 1, "max": 3}]
             }
             """.trimIndent()
 

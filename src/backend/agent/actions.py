@@ -13,9 +13,9 @@ or ``HabitLoggedAction``):
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class BaseCoachAction(BaseModel):
@@ -142,6 +142,33 @@ class MealRemovedAction(BaseCoachAction):
     meal_name: str
 
 
+class SymptomLoggedAction(BaseCoachAction):
+    """A symptom occurrence was logged during the turn."""
+
+    kind: Literal["symptom_logged"] = "symptom_logged"
+    symptom_id: str
+    label: str
+
+
+class SymptomProposedAction(BaseCoachAction):
+    """A symptom was detected and proposed for user confirmation before saving."""
+
+    kind: Literal["symptom_proposed"] = "symptom_proposed"
+    label: str | None = None
+    severity: Annotated[int, Field(ge=1, le=10)] | None = None
+    duration_min: Annotated[int, Field(ge=1, le=10080)] | None = None
+    body_region: str | None = None
+    body_side: str | None = None
+    note: str | None = None
+
+    @model_validator(mode="after")
+    def _require_region_for_side(self) -> Self:
+        """Reject ``body_side`` when no ``body_region`` is specified."""
+        if self.body_side is not None and self.body_region is None:
+            raise ValueError("body_side requires body_region to be set")
+        return self
+
+
 CoachAction = Annotated[
     MemorySavedAction
     | MemoryRemovedAction
@@ -152,7 +179,9 @@ CoachAction = Annotated[
     | PlanDraftedAction
     | PlanAcceptedAction
     | MealSwappedAction
-    | MealRemovedAction,
+    | MealRemovedAction
+    | SymptomLoggedAction
+    | SymptomProposedAction,
     Field(discriminator="kind"),
 ]
 
@@ -184,5 +213,7 @@ __all__ = [
     "PlannedMealSummary",
     "RoutineHabitItem",
     "RoutineSavedAction",
+    "SymptomLoggedAction",
+    "SymptomProposedAction",
     "serialize_actions",
 ]

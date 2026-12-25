@@ -33,6 +33,8 @@ from backend.agent.actions import (
     DietSettingAction,
     MemoryRemovedAction,
     MemorySavedAction,
+    SymptomLoggedAction,
+    SymptomProposedAction,
     serialize_actions,
 )
 from backend.agent.capabilities import (
@@ -73,6 +75,81 @@ def test_coach_action_discriminated_union_and_serialization() -> None:
     assert isinstance(parsed[1], MemoryRemovedAction)
     assert isinstance(parsed[2], DietSettingAction)
     assert serialize_actions(parsed) == raw
+
+
+def test_symptom_logged_action_union_and_serialization() -> None:
+    adapter = TypeAdapter(CoachAction)
+    raw = [{"kind": "symptom_logged", "symptom_id": "sym-1", "label": "Headache"}]
+    parsed = [adapter.validate_python(item) for item in raw]
+    assert isinstance(parsed[0], SymptomLoggedAction)
+    assert serialize_actions(parsed) == raw
+    with pytest.raises(ValidationError):
+        SymptomLoggedAction(
+            symptom_id="sym-1",
+            label="Headache",
+            unexpected="boom",  # type: ignore[call-arg]
+        )
+
+
+def test_symptom_proposed_action_union_and_serialization() -> None:
+    adapter = TypeAdapter(CoachAction)
+    raw = [
+        {
+            "kind": "symptom_proposed",
+            "label": "Burpy",
+            "severity": 3,
+            "duration_min": None,
+            "body_region": "abdomen",
+            "body_side": "center",
+            "note": "after chips",
+        }
+    ]
+    parsed = [adapter.validate_python(item) for item in raw]
+    assert isinstance(parsed[0], SymptomProposedAction)
+    assert serialize_actions(parsed) == raw
+    blank = adapter.validate_python({"kind": "symptom_proposed"})
+    assert blank == SymptomProposedAction()
+    with pytest.raises(ValidationError):
+        SymptomProposedAction(label="Headache", unexpected="boom")  # type: ignore[call-arg]
+    for bad_kwargs in (
+        {"label": "Headache", "severity": 0},
+        {"label": "Headache", "severity": 11},
+        {"label": "Headache", "duration_min": 0},
+        {"label": "Headache", "duration_min": 10081},
+        {"label": "Headache", "body_side": "left"},
+    ):
+        with pytest.raises(ValidationError):
+            SymptomProposedAction(**bad_kwargs)
+
+
+def test_symptoms_capability_resolution_gates() -> None:
+    cap = CAPABILITY_REGISTRY.get("symptoms")
+    assert cap is not None
+    assert cap.domain == "symptoms"
+    assert cap.feature_flag == "symptom_logging"
+    assert cap.always_attach is False
+
+    features_on = SimpleNamespace(
+        features=SimpleNamespace(habits_routines=True, symptom_logging=True)
+    )
+    features_off = SimpleNamespace(
+        features=SimpleNamespace(habits_routines=True, symptom_logging=False)
+    )
+    with (
+        patch("backend.agent.capabilities.profile_active", return_value=False),
+        patch("backend.agent.capabilities.get_tunables", return_value=features_on),
+    ):
+        assert [c.name for c in CAPABILITY_REGISTRY.resolve(USER, ("symptoms",))] == [
+            "symptoms"
+        ]
+        assert CAPABILITY_REGISTRY.resolve(None, ("symptoms",)) == []
+        assert CAPABILITY_REGISTRY.resolve(USER, ("nutrition",)) == []
+
+    with (
+        patch("backend.agent.capabilities.profile_active", return_value=False),
+        patch("backend.agent.capabilities.get_tunables", return_value=features_off),
+    ):
+        assert CAPABILITY_REGISTRY.resolve(USER, ("symptoms",)) == []
 
 
 def test_coach_action_forbids_extra_fields() -> None:
@@ -322,6 +399,52 @@ async def test_selective_domain_capability_loads_tools_rules_and_context() -> No
         assert "Active habits today: Drink water" in (first_habit.instructions or "")
 
 
+async def test_coaching_handle_merges_forced_domains_for_symptoms() -> None:
+    seen_tools: list[list[str]] = []
+
+    def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen_tools.append([t.name for t in info.function_tools])
+        return ModelResponse(parts=[TextPart("Would you like to log that below?")])
+
+    features_on = SimpleNamespace(
+        features=SimpleNamespace(habits_routines=True, symptom_logging=True)
+    )
+    with (
+        patch("backend.agent.capabilities.profile_active", return_value=False),
+        patch("backend.agent.capabilities.get_tunables", return_value=features_on),
+        patch(
+            "backend.agent.coaching.get_coaching_history",
+            new_callable=AsyncMock,
+            return_value=[],
+        ),
+        patch(
+            "backend.agent.coaching.build_context",
+            new_callable=AsyncMock,
+            return_value=ContextBundle(today_totals=TodayTotals()),
+        ),
+        patch(
+            "backend.agent.coaching.get_today_totals",
+            new_callable=AsyncMock,
+            return_value=TodayTotals(),
+        ),
+        patch(
+            "backend.agent.coaching.parse_query",
+            new_callable=AsyncMock,
+            return_value=QueryParsed(time_range="today", domains=[]),
+        ),
+        coaching._response_agent.override(model=FunctionModel(respond)),
+        capture_run_messages() as msgs,
+    ):
+        result = await CoachingAgent().handle(
+            USER, "my head is killing me", forced_domains=("symptoms",)
+        )
+
+    assert result.parsed.domains == ["symptoms"]
+    assert seen_tools[-1] == ["propose_symptom"]
+    first_req = next(m for m in msgs if isinstance(m, ModelRequest))
+    assert "<symptoms_rules>" in (first_req.instructions or "")
+
+
 async def test_orchestrator_emits_serialized_actions_when_present() -> None:
     graph = MagicMock()
     graph.aget_state = AsyncMock(return_value=MagicMock(next=()))
@@ -375,6 +498,59 @@ async def test_orchestrator_emits_serialized_actions_when_present() -> None:
         {"kind": "memory_saved", "fact": "Dislikes mushrooms", "fact_kind": "dislike"}
     ]
     assert response["response_id"] == "resp-1"
+
+
+async def test_orchestrator_emits_symptom_logged_action_without_bespoke_field() -> None:
+    graph = MagicMock()
+    graph.aget_state = AsyncMock(return_value=MagicMock(next=()))
+    judgment = RoutingJudgment(
+        intent="coaching",
+        certainty=0.99,
+        raw_choice="coaching",
+        reports_food=0.01,
+        needs_guidance=0.1,
+        latency_ms=100.0,
+        model="glide",
+        input_tokens=100,
+    )
+    coaching_result = CoachingResult(
+        message="Logged your headache. Try some water and rest.",
+        parsed=QueryParsed(time_range="today", domains=["symptoms"]),
+        actions=[SymptomLoggedAction(symptom_id="sym-9", label="headache")],
+    )
+
+    with (
+        patch("backend.agent.orchestrator.build_graph", return_value=graph),
+        patch(
+            "backend.agent.orchestrator.judge_message",
+            new=AsyncMock(return_value=(judgment, None)),
+        ),
+        patch(
+            "backend.agent.orchestrator.consume_llm_credit",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "backend.agent.orchestrator._coaching_agent.handle",
+            new_callable=AsyncMock,
+            return_value=coaching_result,
+        ),
+        patch(
+            "backend.agent.orchestrator.save_coaching_response",
+            new_callable=AsyncMock,
+            return_value="resp-2",
+        ),
+        patch(
+            "backend.agent.orchestrator.append_coaching_turns",
+            new_callable=AsyncMock,
+        ),
+        patch("backend.agent.orchestrator.extract_and_store_facts"),
+    ):
+        response = await handle_message(USER, "my head is killing me", "thread-2", None)
+
+    assert response["actions"] == [
+        {"kind": "symptom_logged", "symptom_id": "sym-9", "label": "headache"}
+    ]
+    assert "logged_symptom" not in response
 
 
 # ---------------------------------------------------------------------------

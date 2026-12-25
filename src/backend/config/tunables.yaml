@@ -396,14 +396,18 @@ features:
   habits_routines: true
   # Enables the calendar-connected meal planning capability (agent/planning_tools.py).
   meal_planning: false
+  # Enables the plug-in symptom logging capability (agent/symptom_tools.py),
+  # letting the coach emit permission-first symptom proposal cards from chat.
+  symptom_logging: true
 
 glide:
   # Fastino GLiDE (System One): one request per fresh text message answers
-  # "log a meal or ask the coach?" plus two yes/no questions (does it also
-  # report food; does it need guidance). See agent/system_one.py and
-  # specs/009-migrate-jev-to-glide/. Needs FASTINO_API_KEY; without it every
-  # fresh message is routed by the Gemini classifier instead. Also answers
-  # the memory save decision (agent/memory_judge.py).
+  # "log a meal or ask the coach?" plus three yes/no questions (does it also
+  # report food; does it report a symptom; does it need guidance). See
+  # agent/system_one.py and specs/009-migrate-jev-to-glide/. Needs
+  # FASTINO_API_KEY; without it every fresh message is routed by the Gemini
+  # classifier instead. Also answers the memory save decision
+  # (agent/memory_judge.py).
   base_url: "https://api.fastino.ai"
   model: "fastino/GLiDE"
 
@@ -420,6 +424,10 @@ glide:
   # log_offer_text ("I had pizza, was that bad?"). Probe 2026-10-13: mixed
   # messages 0.99-1.00, pure questions and small talk <= 0.02.
   log_offer_min_probability: 0.7
+  # P(message reports a current/recent physical symptom) at or above which
+  # routing forces the symptoms domain (coaching) or extracts a symptom
+  # proposal card in parallel (log_meal).
+  symptom_offer_min_probability: 0.7
   log_offer_text: "Want me to log that? Send me what you had and I'll add it."
 
   # Per-request wait for a routing judgment, no retries. Past it, Gemini
@@ -553,3 +561,75 @@ upper_limits:
     ul: 2500
     source: "NASEM DRI — Calcium (2011)"
     url: "https://www.ncbi.nlm.nih.gov/books/NBK56070/"
+
+symptoms:
+  # Built-in suggestions for symptom logging (manual UI + proactive coach
+  # logging). This is a curated, nutrition-relevant subset for quick-pick
+  # UI and coach matching — deliberately NOT a clinical symptom catalog.
+  # Users can always type their own; a free-text entry is normalized to a
+  # slug by backend.agent.tools.symptoms.slugify() and is just as valid as
+  # one of these. There is no database table for this list on purpose (see
+  # the "one source of truth" database rule): it is config, not user data.
+  # severity_bands: thresholds mapping a 1-10 severity to a band label.
+  # Computed server-side on every response (never stored — no band column
+  # on symptom_log) so Android and the coach always agree on one
+  # definition. Each entry's max is inclusive; bands must be contiguous
+  # and cover 1-10.
+  # Timeout (seconds) for parallel symptom extraction on mixed meal+symptom
+  # turns; on expiry the orchestrator falls back to a blank proposal card.
+  extract_timeout_s: 2.5
+  severity_bands:
+    - {max: 3, band: mild}
+    - {max: 6, band: moderate}
+    - {max: 10, band: severe}
+  catalog:
+    digestion:
+      - {slug: bloating, label: "Bloating"}
+      - {slug: nausea, label: "Nausea"}
+      - {slug: heartburn, label: "Heartburn"}
+      - {slug: acid_reflux, label: "Acid reflux"}
+      - {slug: abdominal_pain, label: "Abdominal pain"}
+      - {slug: abdominal_cramps, label: "Abdominal cramps"}
+      - {slug: gas, label: "Gas"}
+      - {slug: constipation, label: "Constipation"}
+      - {slug: diarrhea, label: "Diarrhea"}
+      - {slug: early_satiety, label: "Early satiety"}
+      - {slug: difficulty_swallowing, label: "Difficulty swallowing"}
+    energy:
+      - {slug: fatigue, label: "Fatigue"}
+      - {slug: brain_fog, label: "Brain fog"}
+      - {slug: post_meal_crash, label: "Post-meal crash"}
+      - {slug: daytime_sleepiness, label: "Daytime sleepiness"}
+      - {slug: trouble_focusing, label: "Trouble focusing"}
+      - {slug: weakness, label: "Weakness"}
+    head:
+      - {slug: headache, label: "Headache"}
+      - {slug: migraine, label: "Migraine"}
+      - {slug: dizziness, label: "Dizziness"}
+      - {slug: light_sensitivity, label: "Light sensitivity"}
+    skin:
+      - {slug: rash, label: "Rash"}
+      - {slug: itching, label: "Itching"}
+      - {slug: hives, label: "Hives"}
+      - {slug: acne, label: "Acne"}
+      - {slug: dry_skin, label: "Dry skin"}
+      - {slug: flushing, label: "Flushing"}
+    mood_sleep:
+      - {slug: irritability, label: "Irritability"}
+      - {slug: anxiety, label: "Anxiety"}
+      - {slug: low_mood, label: "Low mood"}
+      - {slug: insomnia, label: "Insomnia"}
+      - {slug: restless_legs, label: "Restless legs"}
+    body:
+      - {slug: joint_pain, label: "Joint pain"}
+      - {slug: body_aches, label: "Body aches"}
+      - {slug: muscle_cramp, label: "Muscle cramp"}
+      - {slug: stiffness, label: "Stiffness"}
+      - {slug: swelling, label: "Swelling"}
+    metabolic:
+      - {slug: excessive_thirst, label: "Excessive thirst"}
+      - {slug: appetite_loss, label: "Appetite loss"}
+      - {slug: increased_appetite, label: "Increased appetite"}
+      - {slug: hot_flash, label: "Hot flash"}
+      - {slug: palpitations, label: "Palpitations"}
+      - {slug: night_sweats, label: "Night sweats"}

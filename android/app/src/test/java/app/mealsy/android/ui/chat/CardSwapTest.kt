@@ -133,6 +133,7 @@ class CardSwapTest {
                 SwapFakeOnlineConnectivityObserver(),
                 MyMealsRepository(api, todayRefreshSignal, MyMealsRefreshSignal()),
                 app.mealsy.data.repo.HabitsRepository(api, fakeHabitCacheStore(), json),
+                app.mealsy.data.repo.SymptomsRepository(api),
                 SwapFakeDroppedLogStore(),
                 SessionManager(SwapFakeAuthGateway()),
                 CoroutineScope(Dispatchers.Unconfined),

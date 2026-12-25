@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mealsy.android.R
 import app.mealsy.android.design.components.InkToast
 import app.mealsy.android.design.theme.MealsyTheme
+import app.mealsy.android.ui.symptoms.LogSymptomSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -73,6 +74,7 @@ fun ChatScreen(
     quickLog: Boolean = false,
     onBack: () -> Unit = {},
     onOpenPlan: () -> Unit = {},
+    onOpenSymptoms: () -> Unit = {},
     viewModel: ChatViewModel = hiltViewModel(),
 ) {
     val messages by viewModel.messages.collectAsStateWithLifecycle()
@@ -81,9 +83,12 @@ fun ChatScreen(
     val savingMeal by viewModel.savingMeal.collectAsStateWithLifecycle()
     val undoToast by viewModel.undoToast.collectAsStateWithLifecycle()
     val draftPrefill by viewModel.draftPrefill.collectAsStateWithLifecycle()
+    val symptomSeverityBands by viewModel.symptomSeverityBands.collectAsStateWithLifecycle()
+    val symptomSuggestions by viewModel.symptomSuggestions.collectAsStateWithLifecycle()
 
     var input by remember { mutableStateOf("") }
     var showCameraSheet by remember { mutableStateOf(false) }
+    var activeProposalMsgId by rememberSaveable { mutableStateOf<String?>(null) }
     var revealedTimestampIds by remember { mutableStateOf(emptySet<String>()) }
 
     val inputFocusRequester = remember { FocusRequester() }
@@ -171,6 +176,38 @@ fun ChatScreen(
         )
     }
 
+    val activeProposal =
+        activeProposalMsgId?.let { id ->
+            messages.firstOrNull { it.id == id } as? ChatMsg.SymptomProposalCard
+        }
+    if (activeProposal != null && !activeProposal.dismissed && activeProposal.loggedSymptomId == null) {
+        val zone = remember { ZoneId.systemDefault() }
+        val nowZoned = remember(activeProposal.id) { Instant.now().atZone(zone) }
+        LogSymptomSheet(
+            editing = null,
+            prefill = activeProposal.action,
+            prefillKey = activeProposal.id,
+            today = nowZoned.toLocalDate(),
+            nowTime = nowZoned.toLocalTime(),
+            suggestions = symptomSuggestions,
+            saving = activeProposal.saving,
+            saveError = activeProposal.saveError,
+            onCreate = { entry ->
+                viewModel.confirmProposalCard(activeProposal.id, entry) {
+                    activeProposalMsgId = null
+                }
+            },
+            onUpdate = { _, _ -> },
+            onClearError = { viewModel.clearProposalSaveError(activeProposal.id) },
+            onDismiss = {
+                if (!activeProposal.saving) {
+                    viewModel.clearProposalSaveError(activeProposal.id)
+                    activeProposalMsgId = null
+                }
+            },
+        )
+    }
+
     val colors = MealsyTheme.colors
     val listState = rememberLazyListState()
     val lastCardForScroll = messages.lastOrNull() as? ChatMsg.Card
@@ -252,6 +289,18 @@ fun ChatScreen(
                             onFeedback = viewModel::submitFeedback,
                             onOpenPlan = onOpenPlan,
                             onUndoRoutineCard = viewModel::undoRoutineCard,
+                            onOpenSymptoms = onOpenSymptoms,
+                            symptomSeverityBands = symptomSeverityBands,
+                            onLoadSymptomBands = viewModel::loadSymptomBandsIfNeeded,
+                            onRateSymptomCard = viewModel::rateSymptomCard,
+                            onUndoSymptomCard = viewModel::undoSymptomCard,
+                            onOpenSymptomProposal = { proposal ->
+                                viewModel.clearProposalSaveError(proposal.id)
+                                viewModel.loadSymptomSuggestionsIfNeeded()
+                                activeProposalMsgId = proposal.id
+                            },
+                            onDismissSymptomProposal = viewModel::dismissProposalCard,
+                            onUndoSymptomProposal = viewModel::undoProposalCard,
                             isFirstInRun = isFirstInRun,
                             isLastInRun = isLastInRun,
                             showTimestamp = msg.id in revealedTimestampIds,
@@ -356,6 +405,8 @@ private fun ChatMsg.contentType(): String =
         is ChatMsg.UpgradeNotice -> "upgrade"
         is ChatMsg.Card -> "card"
         is ChatMsg.RoutineCard -> "routine"
+        is ChatMsg.SymptomCard -> "symptom"
+        is ChatMsg.SymptomProposalCard -> "symptom-proposal"
     }
 
 /** True when the entry at [index] opens a new consecutive author bubble run. */
@@ -393,6 +444,8 @@ private fun authorRunKeyOf(msg: ChatMsg): String =
             }
         is ChatMsg.UpgradeNotice -> "notice:${msg.id}"
         is ChatMsg.RoutineCard -> "routine:${msg.id}"
+        is ChatMsg.SymptomCard -> "symptom:${msg.id}"
+        is ChatMsg.SymptomProposalCard -> "symptom-proposal:${msg.id}"
     }
 
 /** Decodes a photo-picker [uri] to a downsampled software bitmap off the main thread; null on failure. */
