@@ -8,6 +8,7 @@ the authenticated caller's own rows.
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, date, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -29,13 +30,18 @@ from backend.auth.supabase import get_current_user_id
 from backend.core.nutrition_day import nutrition_today
 from backend.db.models import SymptomLog
 from backend.db.session import get_session
+from backend.ratelimit import user_rate_limiter
 
 router = APIRouter(prefix="/symptoms", tags=["symptoms"])
 
-# Server-side cap on a GET /symptoms range so a client can't ask for the
-# user's entire history in one call.
+# Per-user per-minute buckets matching api/habits.py.
+READ_RATE_LIMIT = 120
+WRITE_RATE_LIMIT = 60
+# Server-side caps so requests stay bounded and durations fit int32 cleanly.
 _MAX_RANGE_DAYS = 366
 _DEFAULT_RANGE_DAYS = 30
+_MAX_LIST_ROWS = 500
+_MAX_DURATION_MIN = 10080  # 7 days
 # How far back GET /symptoms/suggestions looks for a user's own recent
 # symptoms, and how many it returns.
 _SUGGESTIONS_LOOKBACK_DAYS = 90
@@ -83,7 +89,7 @@ class CreateSymptomRequest(BaseModel):
     severity: int | None = Field(default=None, ge=1, le=10)
     logged_on: date | None = None
     logged_at_time: time | None = None
-    duration_min: int | None = Field(default=None, ge=1)
+    duration_min: int | None = Field(default=None, ge=1, le=_MAX_DURATION_MIN)
     body_sites: list[BodySite] | None = None
     note: str | None = Field(default=None, max_length=2000)
 
@@ -106,7 +112,7 @@ class UpdateSymptomRequest(BaseModel):
     severity: int | None = Field(default=None, ge=1, le=10)
     logged_on: date | None = None
     logged_at_time: time | None = None
-    duration_min: int | None = Field(default=None, ge=1)
+    duration_min: int | None = Field(default=None, ge=1, le=_MAX_DURATION_MIN)
     body_sites: list[BodySite] | None = None
     note: str | None = Field(default=None, max_length=2000)
 
@@ -166,7 +172,15 @@ def _clamp_range(start: date | None, end: date | None) -> tuple[date, date]:
     return resolved_start, resolved_end
 
 
-@router.post("", status_code=201)
+@router.post(
+    "",
+    status_code=201,
+    dependencies=[
+        Depends(
+            user_rate_limiter("symptoms_write", limit=WRITE_RATE_LIMIT, window_s=60)
+        )
+    ],
+)
 async def create_symptom(
     req: CreateSymptomRequest,
     user_id: str = Depends(get_current_user_id),
@@ -189,7 +203,12 @@ async def create_symptom(
     return SymptomLogOut.from_row(row)
 
 
-@router.get("")
+@router.get(
+    "",
+    dependencies=[
+        Depends(user_rate_limiter("symptoms_read", limit=READ_RATE_LIMIT, window_s=60))
+    ],
+)
 async def list_symptoms(
     start: date | None = Query(default=None),
     end: date | None = Query(default=None),
@@ -216,12 +235,18 @@ async def list_symptoms(
                 SymptomLog.logged_at_time.desc().nullslast(),
                 SymptomLog.created_at.desc(),
             )
+            .limit(_MAX_LIST_ROWS)
         )
         rows = result.scalars().all()
     return [SymptomLogOut.from_row(row) for row in rows]
 
 
-@router.get("/suggestions")
+@router.get(
+    "/suggestions",
+    dependencies=[
+        Depends(user_rate_limiter("symptoms_read", limit=READ_RATE_LIMIT, window_s=60))
+    ],
+)
 async def suggestions(
     user_id: str = Depends(get_current_user_id),
 ) -> SymptomSuggestions:
@@ -249,7 +274,7 @@ async def suggestions(
             ),
             {"user_id": user_id, "since": since},
         )
-        per_slug = result.all()
+        per_slug = list(result.all())
 
     per_slug.sort(key=lambda row: row.created_at, reverse=True)
     recent = [
@@ -296,9 +321,16 @@ async def _owned_symptom_log(
     return result.scalar_one_or_none()
 
 
-@router.patch("/{symptom_id}")
+@router.patch(
+    "/{symptom_id}",
+    dependencies=[
+        Depends(
+            user_rate_limiter("symptoms_write", limit=WRITE_RATE_LIMIT, window_s=60)
+        )
+    ],
+)
 async def update_symptom(
-    symptom_id: str,
+    symptom_id: uuid.UUID,
     req: UpdateSymptomRequest,
     user_id: str = Depends(get_current_user_id),
 ) -> SymptomLogOut:
@@ -317,7 +349,7 @@ async def update_symptom(
     """
     session_factory = get_session()
     async with session_factory() as db:
-        row = await _owned_symptom_log(db, user_id, symptom_id)
+        row = await _owned_symptom_log(db, user_id, str(symptom_id))
         if row is None:
             raise HTTPException(status_code=404, detail="Symptom log not found")
 
@@ -357,9 +389,17 @@ async def update_symptom(
     return SymptomLogOut.from_row(row)
 
 
-@router.delete("/{symptom_id}", status_code=204)
+@router.delete(
+    "/{symptom_id}",
+    status_code=204,
+    dependencies=[
+        Depends(
+            user_rate_limiter("symptoms_write", limit=WRITE_RATE_LIMIT, window_s=60)
+        )
+    ],
+)
 async def delete_symptom(
-    symptom_id: str,
+    symptom_id: uuid.UUID,
     user_id: str = Depends(get_current_user_id),
 ) -> None:
     """Soft-delete a symptom log (sets `deleted_at`; never hard-deletes).
@@ -370,7 +410,7 @@ async def delete_symptom(
     """
     session_factory = get_session()
     async with session_factory() as db:
-        row = await _owned_symptom_log(db, user_id, symptom_id)
+        row = await _owned_symptom_log(db, user_id, str(symptom_id))
         if row is None:
             raise HTTPException(status_code=404, detail="Symptom log not found")
         row.deleted_at = datetime.now(UTC)

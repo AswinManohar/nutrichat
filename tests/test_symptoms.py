@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+
 from backend.agent.tools.symptoms import (
     iter_catalog_entries,
+    severity_band,
     severity_band_ranges,
     slugify,
 )
+from backend.api import symptoms as symptoms_api
+from backend.ratelimit import RateLimitResult
 
 
 def test_lowercases_and_strips_whitespace() -> None:
@@ -91,3 +100,51 @@ def test_severity_band_ranges_matches_tunables_bands() -> None:
     """Matches the current tunables.yaml `symptoms.severity_bands` exactly."""
     ranges = severity_band_ranges()
     assert ranges == [(1, 3, "mild"), (4, 6, "moderate"), (7, 10, "severe")]
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (None, None),
+        (0, "mild"),
+        (1, "mild"),
+        (3, "mild"),
+        (4, "moderate"),
+        (6, "moderate"),
+        (7, "severe"),
+        (10, "severe"),
+        (11, None),
+    ],
+)
+def test_severity_band_boundaries_none_and_out_of_range(
+    value: int | None, expected: str | None
+) -> None:
+    assert severity_band(value) == expected
+
+
+async def test_api_rejects_malformed_uuid_and_excessive_duration_with_422() -> None:
+    app = FastAPI()
+    app.include_router(symptoms_api.router)
+    app.dependency_overrides[symptoms_api.get_current_user_id] = lambda: "user-1"
+
+    allow = AsyncMock(return_value=RateLimitResult(allowed=True, remaining=59))
+    with patch("backend.ratelimit.check_rate_limit", allow):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            patch_bad_id = await client.patch(
+                "/symptoms/not-a-uuid", json={"severity": 5}
+            )
+            delete_bad_id = await client.delete("/symptoms/not-a-uuid")
+            post_too_long = await client.post(
+                "/symptoms", json={"label": "Headache", "duration_min": 10081}
+            )
+            patch_too_long = await client.patch(
+                "/symptoms/11111111-1111-4111-8111-111111111111",
+                json={"duration_min": 10081},
+            )
+
+    assert patch_bad_id.status_code == 422
+    assert delete_bad_id.status_code == 422
+    assert post_too_long.status_code == 422
+    assert patch_too_long.status_code == 422

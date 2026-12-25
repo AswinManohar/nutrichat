@@ -140,3 +140,27 @@ async def test_body_region_without_side_defaults_to_center():
     sites = create_mock.await_args.kwargs["body_sites"]
     assert sites[0].region == BodyRegion.KNEE
     assert sites[0].side == BodySide.CENTER
+
+
+async def test_duration_note_and_body_side_pass_through():
+    deps = CoachDeps(context_prompt="", user_id="user-1")
+    with patch(
+        "backend.agent.symptom_tools.create_symptom_log",
+        new_callable=AsyncMock,
+        return_value=_row(label="migraine", severity=7),
+    ) as create_mock:
+        await log_symptom(
+            _ctx(deps),
+            label="migraine",
+            severity=7,
+            duration_min=90,
+            note="started after espresso",
+            body_region=BodyRegion.HEAD,
+            body_side=BodySide.LEFT,
+        )
+
+    kwargs = create_mock.await_args.kwargs
+    assert kwargs["duration_min"] == 90
+    assert kwargs["note"] == "started after espresso"
+    assert kwargs["body_sites"][0].region == BodyRegion.HEAD
+    assert kwargs["body_sites"][0].side == BodySide.LEFT

@@ -13,8 +13,9 @@ appends a typed :class:`backend.agent.actions.SymptomLoggedAction` to
 from __future__ import annotations
 
 import logging
-from typing import Protocol
+from typing import Annotated, Protocol
 
+from pydantic import Field
 from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
 
@@ -44,8 +45,8 @@ symptom_toolset: FunctionToolset[_SymptomDeps] = FunctionToolset()
 async def log_symptom(
     ctx: RunContext[_SymptomDeps],
     label: str,
-    severity: int | None = None,
-    duration_min: int | None = None,
+    severity: Annotated[int, Field(ge=1, le=10)] | None = None,
+    duration_min: Annotated[int, Field(ge=1, le=10080)] | None = None,
     note: str | None = None,
     body_region: BodyRegion | None = None,
     body_side: BodySide | None = None,

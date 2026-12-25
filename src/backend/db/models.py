@@ -229,7 +229,9 @@ class SymptomLog(Base):
     logged_on: Mapped[date] = mapped_column(Date, nullable=False)
     logged_at_time: Mapped[time | None] = mapped_column(Time, nullable=True)
     duration_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    body_sites: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    body_sites: Mapped[list[dict[str, str]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'")
+    )
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     source: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -266,7 +268,7 @@ class SymptomLog(Base):
             "source IN ('app', 'coach')",
             name="ck_symptom_log_source",
         ),
-        Index("ix_symptom_log_user_logged_on", "user_id", "logged_on"),
+        Index("ix_symptom_log_user_logged_on", "user_id", text("logged_on DESC")),
         Index("ix_symptom_log_user_slug_date", "user_id", "symptom_slug", "logged_on"),
     )
 

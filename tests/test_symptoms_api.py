@@ -377,17 +377,33 @@ async def test_body_sites_must_be_typed_regions_not_free_text(owner: str) -> Non
 
 
 async def test_a_zero_minute_duration_is_rejected_at_the_boundary(owner: str) -> None:
-    """422, not a 500 from the ck_symptom_log_duration_min CHECK.
+    """422, not a 500 from the ck_symptom_log_duration_min CHECK or int32 overflow.
 
-    The database refuses `duration_min <= 0`, so the request model has to
-    refuse it first or the client gets an opaque server error.
+    The database refuses `duration_min <= 0` and values above int32 max, so the
+    request model has to refuse them first or the client gets an opaque 500.
     """
     async with _client_for(owner) as client:
         zero = await client.post(
             "/symptoms", json={"label": "Headache", "duration_min": 0}
         )
+        too_long = await client.post(
+            "/symptoms", json={"label": "Headache", "duration_min": 10081}
+        )
         positive = await client.post(
             "/symptoms", json={"label": "Headache", "duration_min": 30}
         )
+        max_valid = await client.post(
+            "/symptoms", json={"label": "Headache", "duration_min": 10080}
+        )
     assert zero.status_code == 422
+    assert too_long.status_code == 422
     assert positive.status_code == 201
+    assert max_valid.status_code == 201
+
+
+async def test_malformed_symptom_id_returns_422(owner: str) -> None:
+    async with _client_for(owner) as client:
+        patch_resp = await client.patch("/symptoms/not-a-uuid", json={"severity": 3})
+        delete_resp = await client.delete("/symptoms/not-a-uuid")
+    assert patch_resp.status_code == 422
+    assert delete_resp.status_code == 422
