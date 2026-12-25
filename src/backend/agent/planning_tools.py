@@ -11,7 +11,7 @@ on success.
 
 from __future__ import annotations
 
-from datetime import date, time
+from datetime import date, time, timedelta
 from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -34,8 +34,13 @@ from backend.meal_plans.models import (
     PlannedMealCreate,
     PrepEffort,
 )
-from backend.meal_plans.queries import get_active_draft
+from backend.meal_plans.queries import get_active_draft, get_calendar_connection
 from backend.meal_plans.safety import check_plan_safety
+from backend.meal_plans.schedule import (
+    advise_meal_slots,
+    format_schedule_context,
+    get_busy_windows,
+)
 from backend.meal_plans.service import (
     accept_plan as accept_plan_service,
 )
@@ -399,6 +404,70 @@ async def get_plan_calendar(
             f"{day_view.day_protein_g:.0f}g protein"
         )
     return "\n".join(lines)
+
+
+@planning_toolset.tool
+async def check_schedule_availability(
+    ctx: RunContext[_PlanningDeps],
+    start_date: str,
+    end_date: str,
+    slots: list[str] | None = None,
+) -> str:
+    """Check the user's calendar for busy times before drafting a plan.
+
+    Only works when the user has enabled schedule reading on their calendar
+    connection. Returns advice on which meal slots need adjustment.
+
+    Args:
+        start_date: First date to check, ISO ``YYYY-MM-DD``.
+        end_date: Last date to check, ISO ``YYYY-MM-DD``.
+        slots: Meal slots to check. Defaults to breakfast, lunch, dinner.
+    """
+    if ctx.deps.user_id is None:
+        return "Schedule reading is not available for anonymous sessions."
+
+    try:
+        parsed_start = _parse_date(start_date)
+        parsed_end = _parse_date(end_date)
+    except ValueError:
+        return "Invalid dates: use YYYY-MM-DD."
+
+    async with get_session()() as session:
+        conn = await get_calendar_connection(session, ctx.deps.user_id)
+
+    if conn is None or conn.mode == "in_app" or not conn.schedule_reading:
+        return "Schedule reading is not enabled. Using default meal times."
+
+    if not conn.access_token_encrypted:
+        return (
+            "Calendar is connected but access token is missing. "
+            "Using default meal times."
+        )
+
+    windows = await get_busy_windows(
+        access_token=conn.access_token_encrypted,
+        calendar_ids=["primary"],
+        exclude_calendar_id=conn.mealsy_calendar_id,
+        start_date=parsed_start,
+        end_date=parsed_end,
+        timezone="UTC",
+    )
+
+    if not windows:
+        return "No busy blocks found. All meal slots are open."
+
+    check_slots = slots or ["breakfast", "lunch", "dinner"]
+    all_advice = []
+    current = parsed_start
+    while current <= parsed_end:
+        day_advice = advise_meal_slots(windows, current, check_slots)
+        all_advice.extend(day_advice)
+        current += timedelta(days=1)
+
+    context = format_schedule_context(all_advice)
+    if context is None:
+        return "Schedule checked. All requested meal slots are open."
+    return context
 
 
 async def get_planning_context(user_id: str) -> str | None:

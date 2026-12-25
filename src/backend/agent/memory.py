@@ -576,6 +576,15 @@ async def apply_ops(user_id: str, ops: list[MemoryOp], actor: Actor) -> ApplyOut
         outcome = ApplyOutcome(results=plan.results, evicted=plan.evicted)
         span.set_attribute("n_applied", outcome.n_applied)
         span.set_attribute("n_evicted", len(outcome.evicted))
+
+    new_restrictions = [r for r in plan.added if r.category == "restriction"]
+    if new_restrictions:
+        from backend.meal_plans.profile_hooks import (
+            check_new_restrictions_against_plans,
+        )
+
+        await check_new_restrictions_against_plans(user_id, new_restrictions)
+
     return outcome
 
 

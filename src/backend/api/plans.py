@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import date, datetime, time
 from typing import Any, Literal
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 
 from backend.auth.supabase import get_current_user_id
-from backend.db.models import CalendarConnection
+from backend.db.models import CalendarConnection, MealPlan
 from backend.db.session import get_session
+from backend.meal_plans.calendar_sync import (
+    disconnect_calendar,
+    ensure_mealsy_calendar,
+    sync_plan_meals,
+)
 from backend.meal_plans.models import (
     DayView,
     FoodItem,
@@ -561,3 +569,188 @@ async def update_calendar_settings_route(
         await session.commit()
         await session.refresh(conn)
     return _calendar_settings_response(conn)
+
+
+# ---------------------------------------------------------------------------
+# Calendar sync
+# ---------------------------------------------------------------------------
+
+logger = logging.getLogger(__name__)
+
+
+class CalendarConnectRequest(BaseModel):
+    """OAuth callback payload: exchange an auth code for tokens."""
+
+    auth_code: str = Field(min_length=1)
+    redirect_uri: str = Field(min_length=1)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class CalendarConnectResponse(BaseModel):
+    """Returned after a successful Google Calendar connect."""
+
+    mealsy_calendar_id: str
+    settings: CalendarSettingsResponse
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class CalendarSyncResponse(BaseModel):
+    """Returned after a manual sync trigger."""
+
+    synced_count: int
+
+    model_config = ConfigDict(extra="forbid")
+
+
+@router.post(
+    "/calendar/connect",
+    status_code=201,
+    dependencies=[
+        Depends(user_rate_limiter("plans_write", limit=WRITE_RATE_LIMIT, window_s=60))
+    ],
+)
+async def connect_google_calendar_route(
+    req: CalendarConnectRequest,
+    user_id: str = Depends(get_current_user_id),
+) -> CalendarConnectResponse:
+    """Exchange an OAuth auth code for tokens and set up the Mealsy calendar."""
+    import os
+
+    client_id = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
+    client_secret = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
+    if not client_id or not client_secret:
+        raise HTTPException(
+            status_code=503, detail="Google Calendar OAuth is not configured."
+        )
+
+    async with httpx.AsyncClient() as client:
+        token_resp = await client.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "code": req.auth_code,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "redirect_uri": req.redirect_uri,
+                "grant_type": "authorization_code",
+            },
+            timeout=15.0,
+        )
+    if token_resp.status_code != 200:
+        logger.warning("OAuth token exchange failed: %s", token_resp.text)
+        raise HTTPException(status_code=400, detail="Failed to exchange OAuth code.")
+
+    tokens = token_resp.json()
+    access_token = tokens.get("access_token", "")
+    refresh_token = tokens.get("refresh_token")
+    expires_in = tokens.get("expires_in", 3600)
+
+    async with httpx.AsyncClient() as client:
+        cal_id = await ensure_mealsy_calendar(client, access_token)
+
+    session_factory = get_session()
+    async with session_factory() as session:
+        conn = await get_calendar_connection(session, user_id)
+        now = datetime.utcnow()
+        if conn is None:
+            conn = CalendarConnection(
+                user_id=user_id,
+                mode="google",
+                status="active",
+                schedule_reading=True,
+                access_token_encrypted=access_token,
+                refresh_token_encrypted=refresh_token,
+                token_expires_at=datetime.utcfromtimestamp(
+                    now.timestamp() + expires_in,
+                ),
+                mealsy_calendar_id=cal_id,
+            )
+            session.add(conn)
+        else:
+            conn.mode = "google"
+            conn.status = "active"
+            conn.access_token_encrypted = access_token
+            conn.refresh_token_encrypted = refresh_token
+            conn.token_expires_at = datetime.utcfromtimestamp(
+                now.timestamp() + expires_in,
+            )
+            conn.mealsy_calendar_id = cal_id
+        await session.commit()
+        await session.refresh(conn)
+
+    return CalendarConnectResponse(
+        mealsy_calendar_id=cal_id,
+        settings=_calendar_settings_response(conn),
+    )
+
+
+@router.post(
+    "/calendar/disconnect",
+    status_code=200,
+    dependencies=[
+        Depends(user_rate_limiter("plans_write", limit=WRITE_RATE_LIMIT, window_s=60))
+    ],
+)
+async def disconnect_google_calendar_route(
+    user_id: str = Depends(get_current_user_id),
+) -> CalendarSettingsResponse:
+    """Disconnect Google Calendar and optionally remove future events."""
+    session_factory = get_session()
+    async with session_factory() as session:
+        await disconnect_calendar(session, user_id, delete_future_events=True)
+        conn = await get_calendar_connection(session, user_id)
+    return _calendar_settings_response(conn)
+
+
+@router.post(
+    "/calendar/sync",
+    dependencies=[
+        Depends(user_rate_limiter("plans_write", limit=WRITE_RATE_LIMIT, window_s=60))
+    ],
+)
+async def sync_calendar_route(
+    user_id: str = Depends(get_current_user_id),
+) -> CalendarSyncResponse:
+    """Trigger a manual sync of the user's accepted plan to Google Calendar."""
+    session_factory = get_session()
+    async with session_factory() as session:
+        conn = await get_calendar_connection(session, user_id)
+        if conn is None or conn.mode != "google" or conn.status != "active":
+            raise HTTPException(
+                status_code=409, detail="No active Google Calendar connection."
+            )
+        if not conn.access_token_encrypted or not conn.mealsy_calendar_id:
+            raise HTTPException(
+                status_code=409, detail="Calendar connection is missing credentials."
+            )
+
+        accepted_plan = (
+            await session.scalars(
+                select(MealPlan)
+                .where(
+                    MealPlan.user_id == user_id,
+                    MealPlan.status == "accepted",
+                    MealPlan.deleted_at.is_(None),
+                )
+                .order_by(MealPlan.created_at.desc())
+                .limit(1)
+            )
+        ).first()
+        if accepted_plan is None:
+            raise HTTPException(
+                status_code=404, detail="No accepted meal plan to sync."
+            )
+
+        synced = await sync_plan_meals(
+            session,
+            user_id,
+            accepted_plan.id,
+            conn.access_token_encrypted,
+            conn.mealsy_calendar_id,
+            goals_mode=True,
+        )
+        conn.last_sync_at = datetime.utcnow()
+        await session.commit()
+
+    return CalendarSyncResponse(synced_count=synced)

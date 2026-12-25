@@ -614,6 +614,21 @@ async def log_meal(
             label=label or "Meal", totals=totals, junk_items=junk_items
         ),
     )
+    try:
+        from backend.meal_plans.logging_link import link_logged_meal
+
+        async with get_session()() as link_session:
+            await link_logged_meal(
+                link_session,
+                user_id,
+                meal_log_id=meal_id,
+                meal_type=meal_type,
+                log_date=datetime.now(_CATEGORY_TZ).date(),
+                logged_label=label,
+            )
+    except Exception:
+        logger.debug("Plan link skipped: %s", user_id, exc_info=True)
+
     return MealLogResult(
         meal_id=meal_id,
         meal_type=meal_type,
