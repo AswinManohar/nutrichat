@@ -197,6 +197,80 @@ class MealLog(Base):
     )
 
 
+class SymptomLog(Base):
+    """A single symptom occurrence, logged manually or proactively by the coach.
+
+    `severity` is nullable: the coach may log a symptom silently from natural
+    language ("bad headache") when the text carries no clear severity signal,
+    writing NULL rather than a fabricated number. NULL means "not set yet"
+    and must be excluded from trend averages, never coerced to 0 — the user
+    fills it in later via an edit path. `source` ('app' or 'coach') is the
+    only provenance column; there is no separate "is severity inferred" flag
+    and no symptom catalog table (built-in suggestions live in
+    config/tunables.yaml; a user's own list is derived from distinct recent
+    `symptom_slug` values).
+    """
+
+    __tablename__ = "symptom_log"
+
+    symptom_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    user_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("user_goal.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    symptom_slug: Mapped[str] = mapped_column(Text, nullable=False)
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    logged_on: Mapped[date] = mapped_column(Date, nullable=False)
+    logged_at_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    duration_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    body_sites: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        # slugify() returns "" for input with no word characters ("???").
+        # An empty slug is not an identity: it would collapse every
+        # unidentifiable symptom into one trend bucket, so the row is
+        # refused here rather than stored and silently mis-grouped.
+        CheckConstraint(
+            "symptom_slug <> '' AND label <> ''",
+            name="ck_symptom_log_identity_not_blank",
+        ),
+        CheckConstraint(
+            "severity IS NULL OR severity BETWEEN 1 AND 10",
+            name="ck_symptom_log_severity",
+        ),
+        CheckConstraint(
+            "duration_min IS NULL OR duration_min > 0",
+            name="ck_symptom_log_duration_min",
+        ),
+        CheckConstraint(
+            "source IN ('app', 'coach')",
+            name="ck_symptom_log_source",
+        ),
+        Index("ix_symptom_log_user_logged_on", "user_id", "logged_on"),
+        Index("ix_symptom_log_user_slug_date", "user_id", "symptom_slug", "logged_on"),
+    )
+
+
 class UserMemory(Base):
     """One fact in a user's curated preference profile.
 

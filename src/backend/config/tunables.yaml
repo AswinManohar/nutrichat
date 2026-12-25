@@ -394,6 +394,9 @@ features:
   auto_decompose_enabled: false
   # Enables the plug-in habits & routines capability (agent/routine_tools.py).
   habits_routines: true
+  # Enables the plug-in symptom logging capability (agent/symptom_tools.py),
+  # letting the coach write symptom_log rows from chat (source="coach").
+  symptom_logging: true
 
 glide:
   # Fastino GLiDE (System One): one request per fresh text message answers
@@ -551,3 +554,72 @@ upper_limits:
     ul: 2500
     source: "NASEM DRI — Calcium (2011)"
     url: "https://www.ncbi.nlm.nih.gov/books/NBK56070/"
+
+symptoms:
+  # Built-in suggestions for symptom logging (manual UI + proactive coach
+  # logging). This is a curated, nutrition-relevant subset for quick-pick
+  # UI and coach matching — deliberately NOT a clinical symptom catalog.
+  # Users can always type their own; a free-text entry is normalized to a
+  # slug by backend.agent.tools.symptoms.slugify() and is just as valid as
+  # one of these. There is no database table for this list on purpose (see
+  # the "one source of truth" database rule): it is config, not user data.
+  # severity_bands: thresholds mapping a 1-10 severity to a band label.
+  # Computed server-side on every response (never stored — no band column
+  # on symptom_log) so Android and the coach always agree on one
+  # definition. Each entry's max is inclusive; bands must be contiguous
+  # and cover 1-10.
+  severity_bands:
+    - {max: 3, band: mild}
+    - {max: 6, band: moderate}
+    - {max: 10, band: severe}
+  catalog:
+    digestion:
+      - {slug: bloating, label: "Bloating"}
+      - {slug: nausea, label: "Nausea"}
+      - {slug: heartburn, label: "Heartburn"}
+      - {slug: acid_reflux, label: "Acid reflux"}
+      - {slug: abdominal_pain, label: "Abdominal pain"}
+      - {slug: abdominal_cramps, label: "Abdominal cramps"}
+      - {slug: gas, label: "Gas"}
+      - {slug: constipation, label: "Constipation"}
+      - {slug: diarrhea, label: "Diarrhea"}
+      - {slug: early_satiety, label: "Early satiety"}
+      - {slug: difficulty_swallowing, label: "Difficulty swallowing"}
+    energy:
+      - {slug: fatigue, label: "Fatigue"}
+      - {slug: brain_fog, label: "Brain fog"}
+      - {slug: post_meal_crash, label: "Post-meal crash"}
+      - {slug: daytime_sleepiness, label: "Daytime sleepiness"}
+      - {slug: trouble_focusing, label: "Trouble focusing"}
+      - {slug: weakness, label: "Weakness"}
+    head:
+      - {slug: headache, label: "Headache"}
+      - {slug: migraine, label: "Migraine"}
+      - {slug: dizziness, label: "Dizziness"}
+      - {slug: light_sensitivity, label: "Light sensitivity"}
+    skin:
+      - {slug: rash, label: "Rash"}
+      - {slug: itching, label: "Itching"}
+      - {slug: hives, label: "Hives"}
+      - {slug: acne, label: "Acne"}
+      - {slug: dry_skin, label: "Dry skin"}
+      - {slug: flushing, label: "Flushing"}
+    mood_sleep:
+      - {slug: irritability, label: "Irritability"}
+      - {slug: anxiety, label: "Anxiety"}
+      - {slug: low_mood, label: "Low mood"}
+      - {slug: insomnia, label: "Insomnia"}
+      - {slug: restless_legs, label: "Restless legs"}
+    body:
+      - {slug: joint_pain, label: "Joint pain"}
+      - {slug: body_aches, label: "Body aches"}
+      - {slug: muscle_cramp, label: "Muscle cramp"}
+      - {slug: stiffness, label: "Stiffness"}
+      - {slug: swelling, label: "Swelling"}
+    metabolic:
+      - {slug: excessive_thirst, label: "Excessive thirst"}
+      - {slug: appetite_loss, label: "Appetite loss"}
+      - {slug: increased_appetite, label: "Increased appetite"}
+      - {slug: hot_flash, label: "Hot flash"}
+      - {slug: palpitations, label: "Palpitations"}
+      - {slug: night_sweats, label: "Night sweats"}
