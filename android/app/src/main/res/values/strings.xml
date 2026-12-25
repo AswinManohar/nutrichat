@@ -658,7 +658,7 @@
     <!-- Chat: inline symptom proposal card -->
     <string name="chat_symptom_proposal_eyebrow">Log this symptom?</string>
     <string name="chat_symptom_proposal_default_label">Log a symptom</string>
-    <string name="chat_symptom_proposal_review_hint">Tap to review &amp; rate</string>
+    <string name="chat_symptom_proposal_review_hint">Review &amp; rate before saving</string>
     <string name="chat_symptom_proposal_log_cta">Log symptom</string>
     <string name="chat_symptom_proposal_dismiss">Dismiss</string>
     <string name="chat_symptom_dismissed_eyebrow">Symptom dismissed</string>

@@ -200,8 +200,10 @@ fun ChatScreen(
             onUpdate = { _, _ -> },
             onClearError = { viewModel.clearProposalSaveError(activeProposal.id) },
             onDismiss = {
-                viewModel.clearProposalSaveError(activeProposal.id)
-                activeProposalMsgId = null
+                if (!activeProposal.saving) {
+                    viewModel.clearProposalSaveError(activeProposal.id)
+                    activeProposalMsgId = null
+                }
             },
         )
     }
@@ -293,6 +295,7 @@ fun ChatScreen(
                             onRateSymptomCard = viewModel::rateSymptomCard,
                             onUndoSymptomCard = viewModel::undoSymptomCard,
                             onOpenSymptomProposal = { proposal ->
+                                viewModel.clearProposalSaveError(proposal.id)
                                 viewModel.loadSymptomSuggestionsIfNeeded()
                                 activeProposalMsgId = proposal.id
                             },

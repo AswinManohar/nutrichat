@@ -146,6 +146,8 @@ class ChatSessionStore
         val symptomSuggestions: StateFlow<SymptomSuggestions?> = _symptomSuggestions.asStateFlow()
 
         private var symptomSuggestionsJob: Job? = null
+        private var symptomSuggestionsGeneration = 0L
+        private var sessionGeneration = 0L
 
         /** Queues a one-shot draft string for [ChatScreen]'s composer, or clears it when blank/null. */
         fun setDraftPrefill(text: String?) {
@@ -241,6 +243,8 @@ class ChatSessionStore
          * against the new session.
          */
         private fun resetForNewSession() {
+            sessionGeneration++
+            symptomSuggestionsGeneration++
             sessionJob.cancel()
             sessionJob = kotlinx.coroutines.SupervisorJob(scope.coroutineContext[Job])
             sessionScope = CoroutineScope(scope.coroutineContext + sessionJob)
@@ -484,10 +488,15 @@ class ChatSessionStore
         fun loadSymptomSuggestionsIfNeeded(): Job? {
             if (_symptomSuggestions.value != null) return null
             symptomSuggestionsJob?.takeIf { it.isActive }?.let { return it }
+            val gen = ++symptomSuggestionsGeneration
+            val epoch = symptomsRepository.currentCacheEpoch()
             val job =
                 sessionScope.launch {
                     try {
                         val loaded = symptomsRepository.suggestions()
+                        if (gen != symptomSuggestionsGeneration || epoch != symptomsRepository.currentCacheEpoch()) {
+                            return@launch
+                        }
                         _symptomSuggestions.value = loaded
                         if (loaded.severityBands.isNotEmpty()) {
                             _symptomSeverityBands.value = loaded.severityBands
@@ -604,31 +613,42 @@ class ChatSessionStore
                 updateProposalCard(msgId) { it.copy(saveError = SymptomSaveError.BlankLabel) }
                 return null
             }
+            val gen = sessionGeneration
             updateProposalCard(msgId) { it.copy(saving = true, saveError = null) }
             return sessionScope.launch {
                 try {
                     val created = symptomsRepository.create(entry)
+                    var applied = false
                     updateProposalCard(msgId) { current ->
-                        current.copy(
-                            saving = false,
-                            saveError = null,
-                            loggedSymptomId = created.symptomId,
-                            loggedLabel = created.label,
-                            loggedSeverity = created.severity,
-                            loggedSeverityBand = created.severityBand,
-                        )
+                        if (gen != sessionGeneration || current.dismissed || current.loggedSymptomId != null || current.undone) {
+                            current.copy(saving = false)
+                        } else {
+                            applied = true
+                            current.copy(
+                                saving = false,
+                                saveError = null,
+                                loggedSymptomId = created.symptomId,
+                                loggedLabel = created.label,
+                                loggedSeverity = created.severity,
+                                loggedSeverityBand = created.severityBand,
+                            )
+                        }
                     }
-                    _offline.value = false
-                    _toasts.tryEmit("Symptom saved.")
-                    onSuccess()
-                    refreshTodaySymptomCountSafe()
+                    if (applied) {
+                        _offline.value = false
+                        _toasts.tryEmit("Symptom saved.")
+                        onSuccess()
+                        refreshTodaySymptomCountSafe()
+                    }
                 } catch (exc: CancellationException) {
                     updateProposalCard(msgId) { it.copy(saving = false) }
                     throw exc
                 } catch (exc: IOException) {
+                    if (gen != sessionGeneration) return@launch
                     _offline.value = true
                     updateProposalCard(msgId) { it.copy(saving = false, saveError = SymptomSaveError.SaveFailed) }
                 } catch (_: Exception) {
+                    if (gen != sessionGeneration) return@launch
                     updateProposalCard(msgId) { it.copy(saving = false, saveError = SymptomSaveError.SaveFailed) }
                 }
             }
@@ -654,22 +674,35 @@ class ChatSessionStore
             val msg = _messages.value.firstOrNull { it.id == msgId } as? ChatMsg.SymptomProposalCard ?: return null
             val symptomId = msg.loggedSymptomId ?: return null
             if (msg.undone || msg.undoing || msg.saving) return null
+            val gen = sessionGeneration
             updateProposalCard(msgId) { it.copy(undoing = true) }
             return sessionScope.launch {
                 try {
                     symptomsRepository.delete(symptomId)
-                    updateProposalCard(msgId) { it.copy(undone = true, undoing = false) }
-                    _offline.value = false
-                    _toasts.tryEmit("Symptom removed.")
-                    refreshTodaySymptomCountSafe()
+                    var applied = false
+                    updateProposalCard(msgId) { current ->
+                        if (gen != sessionGeneration || current.undone || !current.undoing) {
+                            current
+                        } else {
+                            applied = true
+                            current.copy(undone = true, undoing = false)
+                        }
+                    }
+                    if (applied) {
+                        _offline.value = false
+                        _toasts.tryEmit("Symptom removed.")
+                        refreshTodaySymptomCountSafe()
+                    }
                 } catch (exc: CancellationException) {
                     updateProposalCard(msgId) { it.copy(undoing = false) }
                     throw exc
                 } catch (exc: IOException) {
+                    if (gen != sessionGeneration) return@launch
                     _offline.value = true
                     updateProposalCard(msgId) { it.copy(undoing = false) }
                     _toasts.tryEmit("Couldn't reach Mealsy. Check your connection and try again.")
                 } catch (_: Exception) {
+                    if (gen != sessionGeneration) return@launch
                     updateProposalCard(msgId) { it.copy(undoing = false) }
                     _toasts.tryEmit("Couldn't remove that symptom. Try again.")
                 }
