@@ -14,6 +14,7 @@ import app.mealsy.data.repo.ChatRepository
 import app.mealsy.data.repo.HabitsRepository
 import app.mealsy.data.repo.MyMealsRefreshSignal
 import app.mealsy.data.repo.MyMealsRepository
+import app.mealsy.data.repo.SymptomsRepository
 import app.mealsy.data.repo.TodayRefreshSignal
 import app.mealsy.domain.CoachAction
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
@@ -152,6 +153,7 @@ class ChatSessionStoreTest {
                 connectivity = RoutineTestConnectivity(),
                 myMealsRepository = MyMealsRepository(api, todaySignal, MyMealsRefreshSignal()),
                 habitsRepository = habitsRepo,
+                symptomsRepository = SymptomsRepository(api),
                 droppedLogStore = RoutineTestDroppedStore(),
                 sessionManager = SessionManager(authGateway),
                 scope = CoroutineScope(Dispatchers.Unconfined),
@@ -335,6 +337,88 @@ class ChatSessionStoreTest {
         }
 
     @Test
+    fun `symptom_logged appends SymptomCard, supports rating via PATCH, and undo via DELETE`() =
+        runBlocking {
+            val requests = CopyOnWriteArrayList<String>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        requests.add("${request.method} $path")
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_LOGGED_REPLY)
+                            request.method == "PATCH" && path == "/symptoms/sym-1" -> {
+                                assertEquals("{\"severity\":7}", request.body.readUtf8())
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_RATED_BODY)
+                            }
+                            request.method == "DELETE" && path == "/symptoms/sym-1" ->
+                                MockResponse().setResponseCode(204)
+                            path.startsWith("/symptoms?") ->
+                                MockResponse().setResponseCode(200).setBody("[]")
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+            store.send("My head is pounding").join()
+
+            val card = store.messages.value.last() as ChatMsg.SymptomCard
+            assertEquals("sym-1", card.action.symptomId)
+            assertEquals("Headache", card.action.label)
+            assertNull(card.severity)
+
+            store.rateSymptomCard(card.id, 7)?.join()
+            val rated = store.messages.value.last() as ChatMsg.SymptomCard
+            assertEquals(7, rated.severity)
+            assertEquals("severe", rated.severityBand)
+            assertFalse(rated.rating)
+
+            store.undoSymptomCard(card.id)?.join()
+            val undone = store.messages.value.last() as ChatMsg.SymptomCard
+            assertTrue(undone.undone)
+            assertFalse(undone.undoing)
+            assertNull(store.undoSymptomCard(card.id))
+            assertTrue(requests.contains("PATCH /symptoms/sym-1"))
+            assertTrue(requests.contains("DELETE /symptoms/sym-1"))
+        }
+
+    @Test
+    fun `symptom undo failure clears undoing so user can retry`() =
+        runBlocking {
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.path.orEmpty()
+                        return when {
+                            path.startsWith("/meals/pending") ->
+                                MockResponse().setResponseCode(200).setBody(EMPTY_PENDING_BODY)
+                            path == "/meals/log" ->
+                                MockResponse().setResponseCode(200).setBody(SYMPTOM_LOGGED_REPLY)
+                            request.method == "DELETE" && path == "/symptoms/sym-1" ->
+                                MockResponse().setResponseCode(500)
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+            val (store, _) = buildFixture()
+            store.attach().join()
+            store.send("My head is pounding").join()
+
+            val card = store.messages.value.last() as ChatMsg.SymptomCard
+            store.undoSymptomCard(card.id)?.join()
+
+            val afterFail = store.messages.value.last() as ChatMsg.SymptomCard
+            assertFalse(afterFail.undone)
+            assertFalse(afterFail.undoing)
+        }
+
+    @Test
     fun `unknown future action does not emit a RoutineCard or trigger habits refresh`() =
         runBlocking {
             val habitRequests = CopyOnWriteArrayList<String>()
@@ -490,6 +574,36 @@ class ChatSessionStoreTest {
                 {"kind": "sleep_logged", "hours": 8.0},
                 {"kind": "memory_saved", "fact": "Sleeps 8 hours", "fact_kind": "preference"}
               ]
+            }
+            """.trimIndent()
+
+        val SYMPTOM_LOGGED_REPLY =
+            """
+            {
+              "status": "success",
+              "message": "I logged your headache for today.",
+              "paused": false,
+              "items": [],
+              "actions": [
+                {"kind": "symptom_logged", "symptom_id": "sym-1", "label": "Headache"}
+              ]
+            }
+            """.trimIndent()
+
+        val SYMPTOM_RATED_BODY =
+            """
+            {
+              "symptom_id": "sym-1",
+              "symptom_slug": "headache",
+              "label": "Headache",
+              "severity": 7,
+              "severity_band": "severe",
+              "logged_on": "2026-12-14",
+              "logged_at_time": "12:40:00",
+              "duration_min": null,
+              "body_sites": [],
+              "note": null,
+              "source": "coach"
             }
             """.trimIndent()
 

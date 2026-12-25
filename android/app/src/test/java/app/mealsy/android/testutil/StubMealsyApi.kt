@@ -3,6 +3,7 @@ package app.mealsy.android.testutil
 import app.mealsy.data.api.AppMetaResponse
 import app.mealsy.data.api.CategoryStatDto
 import app.mealsy.data.api.CoachingFeedbackRequest
+import app.mealsy.data.api.CreateSymptomRequest
 import app.mealsy.data.api.DailyPlanViewDto
 import app.mealsy.data.api.DayTrendDto
 import app.mealsy.data.api.FoodSearchResponseDto
@@ -31,8 +32,11 @@ import app.mealsy.data.api.RoutineUpdateRequestDto
 import app.mealsy.data.api.RoutineViewDto
 import app.mealsy.data.api.SaveMealRequest
 import app.mealsy.data.api.SavedMealDto
+import app.mealsy.data.api.SymptomLogDto
+import app.mealsy.data.api.SymptomSuggestionsDto
 import app.mealsy.data.api.TodayResponse
 import app.mealsy.data.api.UpdateMealRequest
+import app.mealsy.data.api.UpdateSymptomRequest
 
 /**
  * Shared test base implementing every [MealsyApi] endpoint with an explicit
@@ -153,4 +157,20 @@ open class StubMealsyApi : MealsyApi {
         routineId: String,
         body: RoutineUpdateRequestDto,
     ): RoutineViewDto = unstubbed("updateRoutine")
+
+    override suspend fun createSymptom(body: CreateSymptomRequest): SymptomLogDto = unstubbed("createSymptom")
+
+    override suspend fun listSymptoms(
+        start: String?,
+        end: String?,
+    ): List<SymptomLogDto> = unstubbed("listSymptoms")
+
+    override suspend fun symptomSuggestions(): SymptomSuggestionsDto = unstubbed("symptomSuggestions")
+
+    override suspend fun updateSymptom(
+        symptomId: String,
+        body: UpdateSymptomRequest,
+    ): SymptomLogDto = unstubbed("updateSymptom")
+
+    override suspend fun deleteSymptom(symptomId: String): Unit = unstubbed("deleteSymptom")
 }
