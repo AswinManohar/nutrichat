@@ -573,6 +573,9 @@ symptoms:
   # on symptom_log) so Android and the coach always agree on one
   # definition. Each entry's max is inclusive; bands must be contiguous
   # and cover 1-10.
+  # Timeout (seconds) for parallel symptom extraction on mixed meal+symptom
+  # turns; on expiry the orchestrator falls back to a blank proposal card.
+  extract_timeout_s: 2.5
   severity_bands:
     - {max: 3, band: mild}
     - {max: 6, band: moderate}

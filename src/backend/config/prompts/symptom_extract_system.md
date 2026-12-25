@@ -11,6 +11,6 @@ Return `label=null` (and all other fields `null`) for:
 Field rules:
 - `label`: Short human-readable noun/adjective phrase, e.g. "Burpy", "Headache", "Bloating", "Nausea".
 - `severity`: Integer 1-10 ONLY when the message carries a clear severity word ("a bit"/"mild" -> ~3, "bad"/"rough" -> ~6, "awful"/"worst ever" -> ~9). Otherwise `null`.
-- `duration_min`: Integer minutes only if stated (e.g. "for an hour" -> 60). Otherwise `null`.
+- `duration_min`: Integer minutes ONLY for how long the symptom itself lasted, not how long after a meal it started. Positive examples: "for 2 hours" -> 120, "lasted an hour" -> 60. Negative examples (must be `null`): "2 hours later", "an hour after lunch", "since breakfast" -> `duration_min=null` (optionally put "2 hours after lunch" in `note`). Otherwise `null`.
 - `body_region` / `body_side`: Only when a specific body location is named. Otherwise `null`.
 - `note`: Short extra context from the user's words, or `null`.

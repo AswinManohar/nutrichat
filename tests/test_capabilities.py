@@ -111,6 +111,15 @@ def test_symptom_proposed_action_union_and_serialization() -> None:
     assert blank == SymptomProposedAction()
     with pytest.raises(ValidationError):
         SymptomProposedAction(label="Headache", unexpected="boom")  # type: ignore[call-arg]
+    for bad_kwargs in (
+        {"label": "Headache", "severity": 0},
+        {"label": "Headache", "severity": 11},
+        {"label": "Headache", "duration_min": 0},
+        {"label": "Headache", "duration_min": 10081},
+        {"label": "Headache", "body_side": "left"},
+    ):
+        with pytest.raises(ValidationError):
+            SymptomProposedAction(**bad_kwargs)
 
 
 def test_symptoms_capability_resolution_gates() -> None:

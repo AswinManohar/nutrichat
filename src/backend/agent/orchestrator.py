@@ -266,7 +266,11 @@ async def handle_message(
                 conversation_id=thread_id,
                 offer_to_log=decision.offer_to_log,
                 routing=decision.routing_record(),
-                forced_domains=("symptoms",) if decision.offer_symptom_log else (),
+                forced_domains=(
+                    ("symptoms",)
+                    if decision.offer_symptom_log and _TUNABLES.features.symptom_logging
+                    else ()
+                ),
             )
         else:
             result = await _handle_meal_logging(
@@ -519,9 +523,12 @@ async def resolve_pending(
 async def _safe_extract_symptom_proposal(
     user_input: str,
 ) -> SymptomProposedAction | None:
-    """Extract a pre-filled symptom card, falling back to blank on error."""
+    """Extract a pre-filled symptom card, falling back to blank on error or timeout."""
     try:
-        return await extract_symptom_proposal(user_input)
+        return await asyncio.wait_for(
+            extract_symptom_proposal(user_input),
+            timeout=_TUNABLES.symptoms.extract_timeout_s,
+        )
     except Exception as exc:  # noqa: BLE001 — card must survive extractor failure
         logger.warning(
             "extract_symptom_proposal failed, emitting blank proposal: %s",
@@ -609,10 +616,17 @@ async def _handle_meal_logging(
                 "resolved": False,
             }
             if offer_symptom_log and _TUNABLES.features.symptom_logging:
-                result, proposed_symptom = await asyncio.gather(
-                    graph.ainvoke(initial_state, config=config),
+                extract_task = asyncio.create_task(
                     _safe_extract_symptom_proposal(user_input),
+                    name="extract_symptom_proposal",
                 )
+                extract_task.add_done_callback(_log_task_exception)
+                try:
+                    result = await graph.ainvoke(initial_state, config=config)
+                    proposed_symptom = await extract_task
+                finally:
+                    if not extract_task.done():
+                        await _discard(extract_task)
             else:
                 result = await graph.ainvoke(initial_state, config=config)
 

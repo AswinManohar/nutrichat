@@ -13,9 +13,9 @@ or ``HabitLoggedAction``):
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class BaseCoachAction(BaseModel):
@@ -98,11 +98,18 @@ class SymptomProposedAction(BaseCoachAction):
 
     kind: Literal["symptom_proposed"] = "symptom_proposed"
     label: str | None = None
-    severity: int | None = None
-    duration_min: int | None = None
+    severity: Annotated[int, Field(ge=1, le=10)] | None = None
+    duration_min: Annotated[int, Field(ge=1, le=10080)] | None = None
     body_region: str | None = None
     body_side: str | None = None
     note: str | None = None
+
+    @model_validator(mode="after")
+    def _require_region_for_side(self) -> Self:
+        """Reject ``body_side`` when no ``body_region`` is specified."""
+        if self.body_side is not None and self.body_region is None:
+            raise ValueError("body_side requires body_region to be set")
+        return self
 
 
 CoachAction = Annotated[

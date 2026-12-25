@@ -126,8 +126,11 @@ async def propose_symptom(
             ever" -> around 9. Omit this argument entirely (do not pass
             0 or a guessed middle value) when the message carries no
             severity signal; the user can fill it in later.
-        duration_min: How long the symptom has lasted, in minutes, only
-            if the user said so (e.g. "for the last hour" -> 60).
+        duration_min: How long the symptom itself lasted, in minutes, ONLY
+            if stated (e.g. "for 2 hours" -> 120, "lasted an hour" -> 60).
+            Do NOT treat onset delay after a meal as duration — e.g. "2 hours
+            later", "an hour after lunch", or "since breakfast" must leave
+            ``duration_min`` omitted (optionally capture it in ``note``).
         note: A short verbatim-ish note capturing extra detail the user
             gave, if any.
         body_region: Where on the body, only if the user named a

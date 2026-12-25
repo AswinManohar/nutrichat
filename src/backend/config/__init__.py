@@ -239,6 +239,7 @@ class SymptomsConfig(BaseModel):
 
     catalog: dict[str, list[SymptomEntry]]
     severity_bands: list[SeverityBand]
+    extract_timeout_s: float = Field(default=2.5, gt=0)
 
     model_config = ConfigDict(extra="forbid")
 

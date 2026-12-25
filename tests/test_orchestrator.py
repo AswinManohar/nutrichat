@@ -799,17 +799,20 @@ async def test_handle_message_coaching_symptom_forces_symptoms_domain():
 
 async def test_handle_message_mixed_meal_symptom_extracts_in_parallel():
     graph = _mock_graph(is_paused=False, still_paused=True, usda_results=[_EGG_ITEM])
-    delay_s = 0.15
+    graph_entered = asyncio.Event()
+    extract_entered = asyncio.Event()
 
-    async def slow_invoke(*_args, **_kwargs):
-        await asyncio.sleep(delay_s)
+    async def barrier_invoke(*_args, **_kwargs):
+        graph_entered.set()
+        await asyncio.wait_for(extract_entered.wait(), timeout=1.0)
         return {"messages": [AIMessage(content="ok")], "usda_results": [_EGG_ITEM]}
 
-    async def slow_extract(_text: str) -> SymptomProposedAction:
-        await asyncio.sleep(delay_s)
+    async def barrier_extract(_text: str) -> SymptomProposedAction:
+        extract_entered.set()
+        await asyncio.wait_for(graph_entered.wait(), timeout=1.0)
         return SymptomProposedAction(label="Burpy", severity=3)
 
-    graph.ainvoke = AsyncMock(side_effect=slow_invoke)
+    graph.ainvoke = AsyncMock(side_effect=barrier_invoke)
     with (
         patch("backend.agent.orchestrator.build_graph", return_value=graph),
         patch(
@@ -822,19 +825,18 @@ async def test_handle_message_mixed_meal_symptom_extracts_in_parallel():
         ),
         patch(
             "backend.agent.orchestrator.extract_symptom_proposal",
-            side_effect=slow_extract,
+            side_effect=barrier_extract,
         ),
     ):
-        start = time.perf_counter()
         result = await handle_message(
             "user-1",
             "I had chips for breakfast and now I feel a bit burpy",
             "t-1",
             None,
         )
-        elapsed = time.perf_counter() - start
 
-    assert elapsed < 0.28, f"extraction and graph ran serially ({elapsed:.2f}s)"
+    assert graph_entered.is_set()
+    assert extract_entered.is_set()
     assert result["paused"] is True
     assert result["actions"] == [
         {
@@ -847,6 +849,168 @@ async def test_handle_message_mixed_meal_symptom_extracts_in_parallel():
             "note": None,
         }
     ]
+
+
+async def test_handle_message_mixed_meal_symptom_times_out_to_blank_proposal(
+    caplog: pytest.LogCaptureFixture,
+):
+    graph = _mock_graph(is_paused=False, still_paused=True, usda_results=[_EGG_ITEM])
+    fast_tunables = get_tunables().model_copy(
+        update={
+            "symptoms": get_tunables().symptoms.model_copy(
+                update={"extract_timeout_s": 0.05}
+            )
+        }
+    )
+
+    async def hanging_extract(_text: str) -> SymptomProposedAction:
+        await asyncio.sleep(5.0)
+        return SymptomProposedAction(label="Burpy")
+
+    with (
+        caplog.at_level(logging.WARNING, logger="backend.agent.orchestrator"),
+        patch.object(orchestrator, "_TUNABLES", fast_tunables),
+        patch("backend.agent.orchestrator.build_graph", return_value=graph),
+        patch(
+            "backend.agent.orchestrator.judge_message",
+            new=_judged("log_meal", reports_symptom=0.88),
+        ),
+        patch(
+            "backend.agent.orchestrator.consume_llm_credit",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "backend.agent.orchestrator.extract_symptom_proposal",
+            side_effect=hanging_extract,
+        ),
+    ):
+        result = await asyncio.wait_for(
+            handle_message(
+                "user-1",
+                "I had chips for breakfast and now I feel a bit burpy",
+                "t-1",
+                None,
+            ),
+            timeout=1.0,
+        )
+
+    assert "extract_symptom_proposal failed" in caplog.text
+    assert result["actions"] == [
+        {
+            "kind": "symptom_proposed",
+            "label": None,
+            "severity": None,
+            "duration_min": None,
+            "body_region": None,
+            "body_side": None,
+            "note": None,
+        }
+    ]
+
+
+async def test_handle_message_graph_error_cancels_extractor_task():
+    graph = _mock_graph(is_paused=False)
+    extract_started = asyncio.Event()
+    extract_cancelled = asyncio.Event()
+
+    async def failing_invoke(*_args, **_kwargs):
+        await asyncio.wait_for(extract_started.wait(), timeout=1.0)
+        raise RuntimeError("graph boom")
+
+    async def waiting_extract(_text: str) -> SymptomProposedAction:
+        extract_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            extract_cancelled.set()
+            raise
+        raise AssertionError("unreachable")
+
+    graph.ainvoke = AsyncMock(side_effect=failing_invoke)
+    with (
+        patch("backend.agent.orchestrator.build_graph", return_value=graph),
+        patch(
+            "backend.agent.orchestrator.judge_message",
+            new=_judged("log_meal", reports_symptom=0.88),
+        ),
+        patch(
+            "backend.agent.orchestrator.consume_llm_credit",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "backend.agent.orchestrator.extract_symptom_proposal",
+            side_effect=waiting_extract,
+        ),
+        pytest.raises(RuntimeError, match="graph boom"),
+    ):
+        await handle_message(
+            "user-1",
+            "I had chips for breakfast and now I feel a bit burpy",
+            "t-1",
+            None,
+        )
+
+    assert extract_cancelled.is_set()
+
+
+async def test_handle_message_coaching_symptom_skips_forced_domains_when_disabled():
+    graph = _mock_graph(is_paused=False)
+    fake_tunables = get_tunables().model_copy(
+        update={
+            "features": get_tunables().features.model_copy(
+                update={"symptom_logging": False}
+            )
+        }
+    )
+    with (
+        patch.object(orchestrator, "_TUNABLES", fake_tunables),
+        patch("backend.agent.orchestrator.build_graph", return_value=graph),
+        patch(
+            "backend.agent.orchestrator.judge_message",
+            new=_judged("coaching", reports_symptom=0.95),
+        ),
+        patch(
+            "backend.agent.orchestrator.consume_llm_credit",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "backend.agent.orchestrator._coaching_agent.handle",
+            new_callable=AsyncMock,
+            return_value=CoachingResult(
+                message="Hope you feel better soon.",
+                parsed=QueryParsed(time_range="today"),
+            ),
+        ) as handle_mock,
+    ):
+        result = await handle_message("user-1", "my head is killing me", "t-1", None)
+
+    handle_mock.assert_awaited_once_with("user-1", "my head is killing me")
+    assert "actions" not in result
+
+
+async def test_handle_message_mixed_meal_symptom_omits_actions_when_extractor_none():
+    graph = _mock_graph(is_paused=False, still_paused=True, usda_results=[_EGG_ITEM])
+    with (
+        patch("backend.agent.orchestrator.build_graph", return_value=graph),
+        patch(
+            "backend.agent.orchestrator.judge_message",
+            new=_judged("log_meal", reports_symptom=0.88),
+        ),
+        patch(
+            "backend.agent.orchestrator.consume_llm_credit",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "backend.agent.orchestrator.extract_symptom_proposal",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+    ):
+        result = await handle_message(
+            "user-1", "I had chips, no headache today", "t-1", None
+        )
+
+    assert "actions" not in result
 
 
 async def test_handle_message_mixed_meal_symptom_falls_back_on_extractor_error(
