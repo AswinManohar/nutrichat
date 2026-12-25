@@ -41,6 +41,11 @@ from backend.meal_plans.service import (
     swap_meal,
     undo_draft,
 )
+from backend.meal_plans.token_crypto import (
+    CalendarTokenError,
+    encrypt_token,
+    ensure_fresh_token,
+)
 from backend.ratelimit import user_rate_limiter
 
 READ_RATE_LIMIT = 120
@@ -373,7 +378,45 @@ async def accept_plan_route(
     except ValueError as exc:
         _raise_domain_value_error(exc)
         raise  # pragma: no cover
+
+    await _auto_sync_to_calendar(user_id, str(plan_id))
     return _plan_response(accepted)
+
+
+async def _auto_sync_to_calendar(user_id: str, plan_id: str) -> None:
+    """Best-effort sync of an accepted plan to Google Calendar.
+
+    Runs inline after accept. Failures are logged but never block the
+    accept response.
+    """
+    try:
+        session_factory = get_session()
+        async with session_factory() as session:
+            conn = await get_calendar_connection(session, user_id)
+            if (
+                conn is None
+                or conn.mode != "google"
+                or conn.status != "active"
+                or not conn.access_token_encrypted
+                or not conn.mealsy_calendar_id
+            ):
+                return
+
+            access_token = await ensure_fresh_token(session, conn)
+            await sync_plan_meals(
+                session,
+                user_id,
+                plan_id,
+                access_token,
+                conn.mealsy_calendar_id,
+                goals_mode=True,
+            )
+            conn.last_sync_at = datetime.utcnow()
+            await session.commit()
+    except Exception:
+        logger.warning(
+            "Auto-sync after accept failed for user %s", user_id, exc_info=True
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -649,32 +692,33 @@ async def connect_google_calendar_route(
     async with httpx.AsyncClient() as client:
         cal_id = await ensure_mealsy_calendar(client, access_token)
 
+    encrypted_access = encrypt_token(access_token)
+    encrypted_refresh = encrypt_token(refresh_token) if refresh_token else None
+    token_expiry = datetime.fromtimestamp(
+        datetime.utcnow().timestamp() + expires_in, tz=None
+    )
+
     session_factory = get_session()
     async with session_factory() as session:
         conn = await get_calendar_connection(session, user_id)
-        now = datetime.utcnow()
         if conn is None:
             conn = CalendarConnection(
                 user_id=user_id,
                 mode="google",
                 status="active",
                 schedule_reading=True,
-                access_token_encrypted=access_token,
-                refresh_token_encrypted=refresh_token,
-                token_expires_at=datetime.utcfromtimestamp(
-                    now.timestamp() + expires_in,
-                ),
+                access_token_encrypted=encrypted_access,
+                refresh_token_encrypted=encrypted_refresh,
+                token_expires_at=token_expiry,
                 mealsy_calendar_id=cal_id,
             )
             session.add(conn)
         else:
             conn.mode = "google"
             conn.status = "active"
-            conn.access_token_encrypted = access_token
-            conn.refresh_token_encrypted = refresh_token
-            conn.token_expires_at = datetime.utcfromtimestamp(
-                now.timestamp() + expires_in,
-            )
+            conn.access_token_encrypted = encrypted_access
+            conn.refresh_token_encrypted = encrypted_refresh
+            conn.token_expires_at = token_expiry
             conn.mealsy_calendar_id = cal_id
         await session.commit()
         await session.refresh(conn)
@@ -722,8 +766,14 @@ async def sync_calendar_route(
             )
         if not conn.access_token_encrypted or not conn.mealsy_calendar_id:
             raise HTTPException(
-                status_code=409, detail="Calendar connection is missing credentials."
+                status_code=409,
+                detail="Calendar connection is missing credentials.",
             )
+
+        try:
+            access_token = await ensure_fresh_token(session, conn)
+        except CalendarTokenError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from None
 
         accepted_plan = (
             await session.scalars(
@@ -746,7 +796,7 @@ async def sync_calendar_route(
             session,
             user_id,
             accepted_plan.id,
-            conn.access_token_encrypted,
+            access_token,
             conn.mealsy_calendar_id,
             goals_mode=True,
         )

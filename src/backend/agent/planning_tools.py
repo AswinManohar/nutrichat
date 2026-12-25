@@ -50,6 +50,7 @@ from backend.meal_plans.service import (
     remove_meal,
     swap_meal,
 )
+from backend.meal_plans.token_crypto import CalendarTokenError, ensure_fresh_token
 
 MAX_PLAN_MEALS = 28
 
@@ -266,11 +267,45 @@ async def accept_plan(ctx: RunContext[_PlanningDeps]) -> str:
     )
     _record_action(ctx.deps, action)
 
+    await _auto_sync_plan(ctx.deps.user_id, plan_view.id)
+
     return (
         f"Plan accepted: {len(plan_view.meals)} meals from "
         f"{plan_view.start_date.isoformat()} to {plan_view.end_date.isoformat()} "
         "are now on the calendar."
     )
+
+
+async def _auto_sync_plan(user_id: str, plan_id: str) -> None:
+    """Best-effort sync of an accepted plan to Google Calendar."""
+    try:
+        from backend.meal_plans.calendar_sync import sync_plan_meals
+
+        async with get_session()() as session:
+            conn = await get_calendar_connection(session, user_id)
+            if (
+                conn is None
+                or conn.mode != "google"
+                or conn.status != "active"
+                or not conn.access_token_encrypted
+                or not conn.mealsy_calendar_id
+            ):
+                return
+            access_token = await ensure_fresh_token(session, conn)
+            await sync_plan_meals(
+                session,
+                user_id,
+                plan_id,
+                access_token,
+                conn.mealsy_calendar_id,
+                goals_mode=True,
+            )
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).debug(
+            "Auto-sync skipped for user %s", user_id, exc_info=True
+        )
 
 
 @planning_toolset.tool
@@ -435,17 +470,25 @@ async def check_schedule_availability(
     async with get_session()() as session:
         conn = await get_calendar_connection(session, ctx.deps.user_id)
 
-    if conn is None or conn.mode == "in_app" or not conn.schedule_reading:
-        return "Schedule reading is not enabled. Using default meal times."
+        if conn is None or conn.mode == "in_app" or not conn.schedule_reading:
+            return "Schedule reading is not enabled. Using default meal times."
 
-    if not conn.access_token_encrypted:
-        return (
-            "Calendar is connected but access token is missing. "
-            "Using default meal times."
-        )
+        if not conn.access_token_encrypted:
+            return (
+                "Calendar is connected but access token is missing. "
+                "Using default meal times."
+            )
+
+        try:
+            access_token = await ensure_fresh_token(session, conn)
+        except CalendarTokenError:
+            return (
+                "Calendar token expired and could not be refreshed. "
+                "Using default meal times."
+            )
 
     windows = await get_busy_windows(
-        access_token=conn.access_token_encrypted,
+        access_token=access_token,
         calendar_ids=["primary"],
         exclude_calendar_id=conn.mealsy_calendar_id,
         start_date=parsed_start,

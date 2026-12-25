@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models import CalendarConnection, PlannedMeal
+from backend.meal_plans.token_crypto import decrypt_token
 
 logger = logging.getLogger(__name__)
 
@@ -358,6 +359,7 @@ async def disconnect_calendar(
         return
 
     if delete_future_events and conn.access_token_encrypted and conn.mealsy_calendar_id:
+        access_token = decrypt_token(conn.access_token_encrypted)
         today = datetime.now(UTC).date()
         future_stmt = select(PlannedMeal).where(
             PlannedMeal.user_id == user_id,
@@ -372,7 +374,7 @@ async def disconnect_calendar(
                     try:
                         await delete_meal_from_gcal(
                             client,
-                            conn.access_token_encrypted,
+                            access_token,
                             conn.mealsy_calendar_id,
                             meal.external_event_id,
                         )
