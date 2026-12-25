@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
+from backend.meal_plans.logging_link import _is_matching_meal
 from backend.meal_plans.schedule import (
     BusyWindow,
     SlotAdvice,
     advise_meal_slots,
     format_schedule_context,
 )
-from backend.meal_plans.logging_link import _is_matching_meal
-
 
 # ---------------------------------------------------------------------------
 # Schedule advice (US4)
