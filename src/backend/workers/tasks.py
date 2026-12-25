@@ -78,6 +78,10 @@ celery_app.conf.beat_schedule = {
         "task": "backend.workers.tasks.send_daily_summary_push",
         "schedule": crontab(hour=7, minute=0),
     },
+    "cleanup-expired-meal-plan-drafts": {
+        "task": "backend.workers.tasks.cleanup_expired_meal_plan_drafts",
+        "schedule": crontab(hour=3, minute=0),
+    },
 }
 
 
@@ -652,8 +656,31 @@ def send_daily_summary_push() -> int:
     return _run(_send_daily_summary_push())
 
 
+# ---------------------------------------------------------------------------
+# cleanup_expired_meal_plan_drafts
+# ---------------------------------------------------------------------------
+
+
+@celery_app.task(name="backend.workers.tasks.cleanup_expired_meal_plan_drafts")
+def cleanup_expired_meal_plan_drafts() -> int:
+    """Beat 03:00: soft-delete draft/prior_draft plans past their expiry.
+
+    Returns:
+        Number of meal plans soft-deleted.
+    """
+    from backend.meal_plans.service import cleanup_expired_drafts
+
+    async def _run_cleanup() -> int:
+        session_factory = get_session()
+        async with session_factory() as session:
+            return await cleanup_expired_drafts(session)
+
+    return _run(_run_cleanup())
+
+
 __all__ = [
     "celery_app",
+    "cleanup_expired_meal_plan_drafts",
     "embed_meal_summary",
     "extract_and_store_facts",
     "aggregate_daily_summary",
