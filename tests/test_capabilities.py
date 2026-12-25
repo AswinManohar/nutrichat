@@ -390,6 +390,52 @@ async def test_selective_domain_capability_loads_tools_rules_and_context() -> No
         assert "Active habits today: Drink water" in (first_habit.instructions or "")
 
 
+async def test_coaching_handle_merges_forced_domains_for_symptoms() -> None:
+    seen_tools: list[list[str]] = []
+
+    def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen_tools.append([t.name for t in info.function_tools])
+        return ModelResponse(parts=[TextPart("Would you like to log that below?")])
+
+    features_on = SimpleNamespace(
+        features=SimpleNamespace(habits_routines=True, symptom_logging=True)
+    )
+    with (
+        patch("backend.agent.capabilities.profile_active", return_value=False),
+        patch("backend.agent.capabilities.get_tunables", return_value=features_on),
+        patch(
+            "backend.agent.coaching.get_coaching_history",
+            new_callable=AsyncMock,
+            return_value=[],
+        ),
+        patch(
+            "backend.agent.coaching.build_context",
+            new_callable=AsyncMock,
+            return_value=ContextBundle(today_totals=TodayTotals()),
+        ),
+        patch(
+            "backend.agent.coaching.get_today_totals",
+            new_callable=AsyncMock,
+            return_value=TodayTotals(),
+        ),
+        patch(
+            "backend.agent.coaching.parse_query",
+            new_callable=AsyncMock,
+            return_value=QueryParsed(time_range="today", domains=[]),
+        ),
+        coaching._response_agent.override(model=FunctionModel(respond)),
+        capture_run_messages() as msgs,
+    ):
+        result = await CoachingAgent().handle(
+            USER, "my head is killing me", forced_domains=("symptoms",)
+        )
+
+    assert result.parsed.domains == ["symptoms"]
+    assert seen_tools[-1] == ["propose_symptom"]
+    first_req = next(m for m in msgs if isinstance(m, ModelRequest))
+    assert "<symptoms_rules>" in (first_req.instructions or "")
+
+
 async def test_orchestrator_emits_serialized_actions_when_present() -> None:
     graph = MagicMock()
     graph.aget_state = AsyncMock(return_value=MagicMock(next=()))

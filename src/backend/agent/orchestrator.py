@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Sequence
 from typing import Any, Literal
 
 import logfire
@@ -11,11 +12,13 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from opentelemetry import trace
 from pydantic import BaseModel, ConfigDict
 
-from backend.agent.actions import serialize_actions
+from backend.agent.actions import SymptomProposedAction, serialize_actions
+from backend.agent.capabilities import DomainName
 from backend.agent.coaching import CoachingAgent
 from backend.agent.coaching_store import save_coaching_response
 from backend.agent.graph import build_graph
 from backend.agent.llm import COACHING_MODEL, FLASH_LITE_MODEL, make_llm
+from backend.agent.symptom_tools import extract_symptom_proposal
 from backend.agent.system_one import RoutingJudgment, judge_message
 from backend.agent.tools.usda import NULLABLE_MACROS
 from backend.config import get_tunables
@@ -34,6 +37,7 @@ RoutePath = Literal["judgment", "second_opinion_unsure", "second_opinion_unavail
 
 class _IntentResult(BaseModel):
     type: Literal["log_meal", "coaching"]
+    reports_symptom: bool = False
 
     model_config = ConfigDict(extra="forbid")
 
@@ -45,6 +49,7 @@ class RouteDecision(BaseModel):
     path: RoutePath
     judgment: RoutingJudgment | None
     offer_to_log: bool
+    offer_symptom_log: bool = False
 
     model_config = ConfigDict(extra="forbid")
 
@@ -64,8 +69,10 @@ class RouteDecision(BaseModel):
             "certainty": round(self.judgment.certainty, 4),
             "raw_choice": self.judgment.raw_choice,
             "reports_food": round(self.judgment.reports_food, 4),
+            "reports_symptom": round(self.judgment.reports_symptom, 4),
             "needs_guidance_jev": round(self.judgment.needs_guidance, 4),
             "offer_to_log": self.offer_to_log,
+            "offer_symptom_log": self.offer_symptom_log,
             "judge_model": self.judgment.model,
         }
 
@@ -99,7 +106,7 @@ def _graph_for(checkpointer: Any) -> Any:
     return graph
 
 
-async def _classify_with_gemini(message: str) -> Literal["log_meal", "coaching"]:
+async def _classify_with_gemini(message: str) -> _IntentResult:
     """Second opinion: the Gemini intent classifier. Never costs a usage credit."""
     with logfire.span("classify_intent_llm"):
         result = await _intent_llm.ainvoke(
@@ -108,7 +115,7 @@ async def _classify_with_gemini(message: str) -> Literal["log_meal", "coaching"]
                 HumanMessage(content=message),
             ]
         )
-    return result.type
+    return result
 
 
 async def _route(
@@ -132,8 +139,9 @@ async def _route(
             decides.
 
     Returns:
-        The route, which path decided it, and whether a coaching reply should
-        end with the offer to log.
+        The route, which path decided it, whether a coaching reply should
+        end with the offer to log, and whether a symptom proposal should be
+        offered.
     """
     cfg = _TUNABLES.glide
     with logfire.span("route_message") as span:
@@ -143,16 +151,25 @@ async def _route(
             judgment, failure = await judgment_task
 
         path: RoutePath
+        gemini_reports_symptom = False
         if judgment is None:
             path = "second_opinion_unavailable"
-            intent = await _classify_with_gemini(message)
+            gemini_result = await _classify_with_gemini(message)
+            intent = gemini_result.type
+            gemini_reports_symptom = gemini_result.reports_symptom
         elif judgment.certainty >= cfg.intent_min_probability:
             path = "judgment"
             intent = judgment.intent
         else:
             path = "second_opinion_unsure"
-            intent = await _classify_with_gemini(message)
+            gemini_result = await _classify_with_gemini(message)
+            intent = gemini_result.type
+            gemini_reports_symptom = gemini_result.reports_symptom
 
+        offer_symptom_log = (
+            judgment is not None
+            and judgment.reports_symptom >= cfg.symptom_offer_min_probability
+        ) or gemini_reports_symptom
         decision = RouteDecision(
             intent=intent,
             path=path,
@@ -162,16 +179,19 @@ async def _route(
                 and judgment is not None
                 and judgment.reports_food >= cfg.log_offer_min_probability
             ),
+            offer_symptom_log=offer_symptom_log,
         )
         span.set_attribute("path", path)
         span.set_attribute("intent", intent)
         span.set_attribute("offer_to_log", decision.offer_to_log)
+        span.set_attribute("offer_symptom_log", decision.offer_symptom_log)
         if failure is not None:
             span.set_attribute("failure", failure)
         if judgment is not None:
             span.set_attribute("certainty", judgment.certainty)
             span.set_attribute("raw_choice", judgment.raw_choice)
             span.set_attribute("reports_food", judgment.reports_food)
+            span.set_attribute("reports_symptom", judgment.reports_symptom)
             span.set_attribute("needs_guidance_jev", judgment.needs_guidance)
             span.set_attribute("judgment_ms", judgment.latency_ms)
             span.set_attribute("judge_model", judgment.model)
@@ -246,6 +266,7 @@ async def handle_message(
                 conversation_id=thread_id,
                 offer_to_log=decision.offer_to_log,
                 routing=decision.routing_record(),
+                forced_domains=("symptoms",) if decision.offer_symptom_log else (),
             )
         else:
             result = await _handle_meal_logging(
@@ -257,6 +278,7 @@ async def handle_message(
                 is_paused,
                 meal_type,
                 action,
+                offer_symptom_log=(decision is not None and decision.offer_symptom_log),
             )
 
         span.set_attribute("intent", "coaching" if is_coaching else "log_meal")
@@ -494,6 +516,20 @@ async def resolve_pending(
     await graph.aupdate_state(config, {"resolved": True}, as_node="present")
 
 
+async def _safe_extract_symptom_proposal(
+    user_input: str,
+) -> SymptomProposedAction | None:
+    """Extract a pre-filled symptom card, falling back to blank on error."""
+    try:
+        return await extract_symptom_proposal(user_input)
+    except Exception as exc:  # noqa: BLE001 — card must survive extractor failure
+        logger.warning(
+            "extract_symptom_proposal failed, emitting blank proposal: %s",
+            exc,
+        )
+        return SymptomProposedAction(label=None)
+
+
 async def _handle_meal_logging(
     graph: Any,
     config: dict[str, Any],
@@ -503,6 +539,7 @@ async def _handle_meal_logging(
     is_paused: bool,
     meal_type: str | None = None,
     action: str | None = None,
+    offer_symptom_log: bool = False,
 ) -> dict[str, Any]:
     """Run (or resume) the meal-logging graph and shape its response.
 
@@ -514,10 +551,13 @@ async def _handle_meal_logging(
         image_b64: Optional base64-encoded image string.
         is_paused: Whether the graph was paused at the confirmation interrupt.
         meal_type: User-picked meal category, injected into state on resume.
+        offer_symptom_log: Routing flagged a symptom alongside the meal, so
+            extract a ``SymptomProposedAction`` card in parallel.
 
     Returns:
         Dict with status, message, paused, and items.
     """
+    proposed_symptom: SymptomProposedAction | None = None
     with logfire.span("meal_logging"):
         if is_paused:
             # Resume: inject new message (+ picked category + any card action)
@@ -545,32 +585,36 @@ async def _handle_meal_logging(
                     "paused": False,
                     "items": [],
                 }
-            result = await graph.ainvoke(
-                {
-                    "messages": [HumanMessage(content=user_input)],
-                    "user_id": user_id,
-                    "image_b64": image_b64 or "",
-                    "entities": [],
-                    "usda_results": [],
-                    "meal_type": None,
-                    "action": None,
-                    "from_saved": False,
-                    "saved_meal_id": None,
-                    "saved_meal_name": None,
-                    "saved_meal_updated_at": None,
-                    "meal_id": None,
-                    "decomposed_entities": [],
-                    "pre_decompose_entities": [],
-                    # A new user turn always starts unresolved, even when the
-                    # thread was reused after a previous card was logged via
-                    # POST /meals/log-items (resolve_pending, T008/T009).
-                    # Without this, a leftover resolved=True from that prior
-                    # card would make get_pending_card treat THIS turn's new
-                    # card as already handled the moment it pauses again.
-                    "resolved": False,
-                },
-                config=config,
-            )
+            initial_state = {
+                "messages": [HumanMessage(content=user_input)],
+                "user_id": user_id,
+                "image_b64": image_b64 or "",
+                "entities": [],
+                "usda_results": [],
+                "meal_type": None,
+                "action": None,
+                "from_saved": False,
+                "saved_meal_id": None,
+                "saved_meal_name": None,
+                "saved_meal_updated_at": None,
+                "meal_id": None,
+                "decomposed_entities": [],
+                "pre_decompose_entities": [],
+                # A new user turn always starts unresolved, even when the
+                # thread was reused after a previous card was logged via
+                # POST /meals/log-items (resolve_pending, T008/T009).
+                # Without this, a leftover resolved=True from that prior
+                # card would make get_pending_card treat THIS turn's new
+                # card as already handled the moment it pauses again.
+                "resolved": False,
+            }
+            if offer_symptom_log and _TUNABLES.features.symptom_logging:
+                result, proposed_symptom = await asyncio.gather(
+                    graph.ainvoke(initial_state, config=config),
+                    _safe_extract_symptom_proposal(user_input),
+                )
+            else:
+                result = await graph.ainvoke(initial_state, config=config)
 
         # Check if graph paused again (e.g. after correction loop re-presents card)
         new_state = await graph.aget_state(config)
@@ -596,6 +640,8 @@ async def _handle_meal_logging(
             response["saved_meal"] = _saved_meal_payload(result)
         else:
             response["meal_id"] = result.get("meal_id")
+        if proposed_symptom is not None:
+            response["actions"] = serialize_actions([proposed_symptom])
         return response
 
 
@@ -605,6 +651,7 @@ async def _handle_coaching(
     conversation_id: str | None = None,
     offer_to_log: bool = False,
     routing: dict[str, float | str | bool] | None = None,
+    forced_domains: Sequence[DomainName] = (),
 ) -> dict[str, Any]:
     """Answer a nutrition question via the coaching agent.
 
@@ -621,6 +668,8 @@ async def _handle_coaching(
             ``glide.log_offer_text``. Never added to the upgrade message.
         routing: GLiDE's routing record for this turn, stored beside Gemini's
             parse as ``parsed_query["routing"]``; None when GLiDE gave no answer.
+        forced_domains: Domains mandated by upstream routing (e.g.
+            ``("symptoms",)``) so ``parse_query()`` cannot drop the toolset.
 
     Returns:
         Dict with status, message, paused=False, items=[] — same shape as
@@ -636,7 +685,12 @@ async def _handle_coaching(
             "items": [],
         }
     with logfire.span("coaching") as span:
-        result = await _coaching_agent.handle(user_id, user_input)
+        if forced_domains:
+            result = await _coaching_agent.handle(
+                user_id, user_input, forced_domains=forced_domains
+            )
+        else:
+            result = await _coaching_agent.handle(user_id, user_input)
         if offer_to_log:
             # Appended after citations were extracted, so [n] parsing is
             # untouched; saved and remembered with the offer included.

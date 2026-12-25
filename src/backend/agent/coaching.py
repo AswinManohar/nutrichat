@@ -649,12 +649,21 @@ class CoachingAgent:
     gets the per-user context block from agent/context.py.
     """
 
-    async def handle(self, user_id: str, message: str) -> CoachingResult:
+    async def handle(
+        self,
+        user_id: str,
+        message: str,
+        *,
+        forced_domains: Sequence[DomainName] = (),
+    ) -> CoachingResult:
         """Answer a nutrition question grounded in the user's logged data.
 
         Args:
             user_id: Supabase Auth UUID.
             message: User's nutrition question.
+            forced_domains: Domains mandated by upstream routing (e.g.
+                ``("symptoms",)``) and merged into ``parsed.domains`` so
+                ``parse_query()`` cannot drop the capability.
 
         Returns:
             CoachingResult whose message is the reply (or a graceful
@@ -673,6 +682,9 @@ class CoachingAgent:
             _parse_with_history(),
             _load_context(user_id, message),
         )
+        if forced_domains:
+            merged_domains = list(dict.fromkeys([*parsed.domains, *forced_domains]))
+            parsed = parsed.model_copy(update={"domains": merged_domains})
         goals_known = context_bundle.goals is not None or context_bundle.goals_loaded
         preloaded_goals = context_bundle.goals if goals_known else _UNSET
         preloaded_conditions = (
