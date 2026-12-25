@@ -85,13 +85,22 @@ class HabitArchivedAction(BaseCoachAction):
     title: str
 
 
+class SymptomLoggedAction(BaseCoachAction):
+    """A symptom occurrence was logged during the turn."""
+
+    kind: Literal["symptom_logged"] = "symptom_logged"
+    symptom_id: str
+    label: str
+
+
 CoachAction = Annotated[
     MemorySavedAction
     | MemoryRemovedAction
     | DietSettingAction
     | RoutineSavedAction
     | HabitLoggedAction
-    | HabitArchivedAction,
+    | HabitArchivedAction
+    | SymptomLoggedAction,
     Field(discriminator="kind"),
 ]
 
@@ -118,5 +127,6 @@ __all__ = [
     "MemorySavedAction",
     "RoutineHabitItem",
     "RoutineSavedAction",
+    "SymptomLoggedAction",
     "serialize_actions",
 ]

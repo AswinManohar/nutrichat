@@ -20,6 +20,7 @@ from backend.agent.actions import CoachAction
 from backend.agent.memory import profile_active
 from backend.agent.memory_tools import memory_toolset
 from backend.agent.routine_tools import get_habits_context, routine_toolset
+from backend.agent.symptom_tools import symptom_toolset
 from backend.config import get_tunables
 
 DomainName = Literal["nutrition", "memory", "habits", "symptoms", "mood"]
@@ -147,6 +148,17 @@ CAPABILITY_REGISTRY.register(
         prompt_rules=get_tunables().prompts.coaching_habits_rules.strip(),
         always_attach=False,
         context_provider=get_habits_context,
+    )
+)
+
+CAPABILITY_REGISTRY.register(
+    Capability(
+        name="symptoms",
+        domain="symptoms",
+        feature_flag="symptom_logging",
+        toolset=symptom_toolset,
+        prompt_rules=get_tunables().prompts.coaching_symptoms_rules.strip(),
+        always_attach=False,
     )
 )
 
