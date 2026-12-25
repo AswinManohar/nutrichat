@@ -52,6 +52,7 @@ import app.mealsy.android.ui.onboarding.OnboardingAccountGate
 import app.mealsy.android.ui.onboarding.OnboardingScreen
 import app.mealsy.android.ui.plan.PlanScreen
 import app.mealsy.android.ui.settings.SettingsScreen
+import app.mealsy.android.ui.symptoms.SymptomsScreen
 import app.mealsy.android.ui.trends.TrendsScreen
 import app.mealsy.data.api.MealsyApi
 import app.mealsy.data.auth.SessionManager
@@ -59,6 +60,7 @@ import app.mealsy.data.auth.SessionState
 import app.mealsy.data.repo.GoalsRepository
 import app.mealsy.data.repo.HabitsRepository
 import app.mealsy.data.repo.ProfileRefresher
+import app.mealsy.data.repo.SymptomsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -89,6 +91,7 @@ private const val ARG_START_STEP = "startStep"
 private const val ROUTE_ONBOARDING_PATTERN = "$ROUTE_ONBOARDING?$ARG_START_STEP={$ARG_START_STEP}"
 private const val ROUTE_TRENDS = "trends"
 private const val ROUTE_MY_MEALS = "my-meals"
+private const val ROUTE_SYMPTOMS = "symptoms"
 private const val ROUTE_SETTINGS = "settings"
 private const val ROUTE_MEAL_TYPE = "meals"
 private const val ARG_MEAL_TYPE = "mealType"
@@ -198,6 +201,7 @@ class AppNavViewModel
         private val goalsRepository: GoalsRepository,
         private val profileRefresher: ProfileRefresher,
         private val habitsRepository: HabitsRepository,
+        private val symptomsRepository: SymptomsRepository,
         val accountGate: OnboardingAccountGate = OnboardingAccountGate(),
     ) : ViewModel() {
         val sessionState: StateFlow<SessionState> = sessionManager.sessionState
@@ -247,6 +251,7 @@ class AppNavViewModel
                             if (lastSignedInUserId != null && lastSignedInUserId != state.userId) {
                                 onboardingChecked = false
                                 _onboardingState.value = OnboardingState.Unknown
+                                symptomsRepository.clearCache()
                             }
                             lastSignedInUserId = state.userId
                             bindHabitsUser(state.userId)
@@ -259,6 +264,7 @@ class AppNavViewModel
                             onboardingChecked = false
                             _onboardingState.value = OnboardingState.Unknown
                             clearHabitsCache()
+                            symptomsRepository.clearCache()
                         }
                         SessionState.Loading -> Unit
                     }
@@ -562,6 +568,7 @@ fun AppNav(
                                 onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                                 onOpenMealType = { mealType -> navController.navigate(mealTypeRoute(mealType)) },
                                 onOpenMyMeals = { navController.navigate(ROUTE_MY_MEALS) },
+                                onOpenSymptoms = { navController.navigate(ROUTE_SYMPTOMS) },
                             )
                         }
                         composable(
@@ -625,6 +632,7 @@ fun AppNav(
                                         restoreState = true
                                     }
                                 },
+                                onOpenSymptoms = { navController.navigate(ROUTE_SYMPTOMS) },
                             )
                         }
                         composable(
@@ -633,7 +641,12 @@ fun AppNav(
                             exitTransition = { fadeOut(tween(tabMs)) },
                             popEnterTransition = { fadeIn(tween(tabMs)) },
                             popExitTransition = { fadeOut(tween(tabMs)) },
-                        ) { TrendsScreen() }
+                        ) {
+                            TrendsScreen(onOpenSymptoms = { navController.navigate(ROUTE_SYMPTOMS) })
+                        }
+                        composable(ROUTE_SYMPTOMS) {
+                            SymptomsScreen(onBack = { navController.popBackStack() })
+                        }
                         composable(ROUTE_MY_MEALS) {
                             // Reached from Home's "My meals" row as a push screen with a back button.
                             MyMealsScreen(

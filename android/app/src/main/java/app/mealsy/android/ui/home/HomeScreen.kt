@@ -76,6 +76,7 @@ import app.mealsy.domain.ProteinFood
  * @param onOpenMealType Navigates to a meal-type's detail, given its wire key
  *   ("breakfast"|"lunch"|"dinner"|"snack").
  * @param onOpenMyMeals Navigates to the My Meals screen (the "My meals" row).
+ * @param onOpenSymptoms Navigates to the Symptoms screen (the "Symptoms" row).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,6 +84,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenMealType: (String) -> Unit,
     onOpenMyMeals: () -> Unit = {},
+    onOpenSymptoms: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -107,6 +109,7 @@ fun HomeScreen(
             onOpenSettings = onOpenSettings,
             onOpenMealType = onOpenMealType,
             onOpenMyMeals = onOpenMyMeals,
+            onOpenSymptoms = onOpenSymptoms,
             onRetry = viewModel::retry,
             modifier = Modifier.fillMaxSize(),
         )
@@ -126,11 +129,12 @@ internal fun HomeContent(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenMyMeals: () -> Unit = {},
+    onOpenSymptoms: () -> Unit = {},
 ) {
     when {
         state.loading -> HomeSkeleton(modifier = modifier)
         state.error -> ErrorState(message = stringResource(R.string.home_error), onRetry = onRetry, modifier = modifier)
-        else -> HomeLoaded(state, onOpenSettings, onOpenMealType, onOpenMyMeals, modifier)
+        else -> HomeLoaded(state, onOpenSettings, onOpenMealType, onOpenMyMeals, onOpenSymptoms, modifier)
     }
 }
 
@@ -232,6 +236,7 @@ private fun HomeLoaded(
     onOpenSettings: () -> Unit,
     onOpenMealType: (String) -> Unit,
     onOpenMyMeals: () -> Unit,
+    onOpenSymptoms: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -340,6 +345,25 @@ private fun HomeLoaded(
                         contentDescription = null,
                     )
                 },
+            )
+            InsetDivider()
+            ListRow(
+                label = stringResource(R.string.home_symptoms),
+                onClick = onOpenSymptoms,
+                leading = {
+                    PastelIconCircle(
+                        icon = MealsyIcons.Plus,
+                        tone = TagTone.Powder,
+                        contentDescription = null,
+                    )
+                },
+                badgeCount = state.todaySymptomsCount?.takeIf { it > 0 },
+                trailingText =
+                    if ((state.todaySymptomsCount ?: 0) == 0) {
+                        stringResource(R.string.home_symptoms_log)
+                    } else {
+                        null
+                    },
             )
         }
 

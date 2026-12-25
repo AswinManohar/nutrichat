@@ -48,6 +48,7 @@ import app.mealsy.android.R
 import app.mealsy.android.design.components.Eyebrow
 import app.mealsy.android.design.components.InsetDivider
 import app.mealsy.android.design.components.ListContainer
+import app.mealsy.android.design.components.ListRow
 import app.mealsy.android.design.components.MetricCard
 import app.mealsy.android.design.components.PastelIconCircle
 import app.mealsy.android.design.components.SegmentedControl
@@ -78,11 +79,15 @@ import kotlin.math.roundToInt
  * hand-drawn [Canvas] charts (kcal bars, protein line) and a per-category
  * breakdown with kcal share bars.
  *
+ * @param onOpenSymptoms Navigates to the Symptoms push screen.
  * @param viewModel Supplies [TrendsViewModel.window]/[TrendsViewModel.uiState]
  *   and drives refetches via [TrendsViewModel.setWindow]/[TrendsViewModel.retry].
  */
 @Composable
-fun TrendsScreen(viewModel: TrendsViewModel = hiltViewModel()) {
+fun TrendsScreen(
+    onOpenSymptoms: () -> Unit = {},
+    viewModel: TrendsViewModel = hiltViewModel(),
+) {
     val window by viewModel.window.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -91,6 +96,7 @@ fun TrendsScreen(viewModel: TrendsViewModel = hiltViewModel()) {
         uiState = uiState,
         onSelectWindow = { viewModel.setWindow(it) },
         onRetry = viewModel::retry,
+        onOpenSymptoms = onOpenSymptoms,
         modifier = Modifier.fillMaxSize(),
     )
 }
@@ -110,6 +116,7 @@ internal fun TrendsContent(
     onSelectWindow: (TrendsWindow) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSymptoms: () -> Unit = {},
     today: LocalDate = LocalDate.now(),
 ) {
     when (uiState) {
@@ -130,7 +137,7 @@ internal fun TrendsContent(
                 onRetry = onRetry,
                 modifier = modifier,
             )
-        else -> TrendsBody(window, uiState, onSelectWindow, today, modifier)
+        else -> TrendsBody(window, uiState, onSelectWindow, onOpenSymptoms, today, modifier)
     }
 }
 
@@ -139,6 +146,7 @@ private fun TrendsBody(
     window: TrendsWindow,
     uiState: TrendsUiState,
     onSelectWindow: (TrendsWindow) -> Unit,
+    onOpenSymptoms: () -> Unit,
     today: LocalDate,
     modifier: Modifier = Modifier,
 ) {
@@ -177,6 +185,22 @@ private fun TrendsBody(
             TrendsUiState.Empty -> TrendsEmptyState()
             is TrendsUiState.Loaded -> TrendsLoadedContent(window, uiState, today)
             else -> Unit
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        ListContainer {
+            ListRow(
+                label = stringResource(R.string.trends_symptoms),
+                onClick = onOpenSymptoms,
+                leading = {
+                    PastelIconCircle(
+                        icon = MealsyIcons.Plus,
+                        tone = TagTone.Powder,
+                        contentDescription = null,
+                    )
+                },
+            )
         }
     }
 }
