@@ -10,15 +10,15 @@ averages, never coerced to 0; the user fills it in later via an edit path.
 — built-in suggestions live in config/tunables.yaml, and a user's own list is
 derived as distinct recent `symptom_slug` values.
 
-Chains directly off `022_habits_routines` to keep a single Alembic head.
+Chains directly off `023_meal_plans` to keep a single Alembic head.
 
 RLS: symptom notes and body sites are health data, and the Supabase anon key
 ships in the Android app, so this table gets an owner-only policy in the
 same idiom as `017_rls_new_tables` and `022_habits_routines` from the moment
 it is created.
 
-Revision ID: 023_symptom_log
-Revises: 022_habits_routines
+Revision ID: 024_symptom_log
+Revises: 023_meal_plans
 Create Date: 2026-12-21
 """
 
@@ -28,8 +28,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "023_symptom_log"
-down_revision = "022_habits_routines"
+revision = "024_symptom_log"
+down_revision = "023_meal_plans"
 branch_labels = None
 depends_on = None
 
