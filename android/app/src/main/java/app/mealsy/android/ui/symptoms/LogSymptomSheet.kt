@@ -62,6 +62,7 @@ import app.mealsy.android.design.theme.rememberMealsyHaptics
 import app.mealsy.domain.BodyRegion
 import app.mealsy.domain.BodySide
 import app.mealsy.domain.BodySite
+import app.mealsy.domain.CoachAction
 import app.mealsy.domain.NewSymptomLog
 import app.mealsy.domain.PatchValue
 import app.mealsy.domain.SymptomLog
@@ -117,6 +118,8 @@ internal fun LogSymptomSheet(
     onUpdate: (symptomId: String, patch: SymptomUpdate) -> Unit,
     onClearError: () -> Unit,
     onDismiss: () -> Unit,
+    prefill: CoachAction.SymptomProposed? = null,
+    prefillKey: String? = null,
 ) {
     val colors = MealsyTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -140,6 +143,8 @@ internal fun LogSymptomSheet(
             onUpdate = onUpdate,
             onClearError = onClearError,
             onCancel = onDismiss,
+            prefill = prefill,
+            prefillKey = prefillKey,
         )
     }
 }
@@ -159,37 +164,56 @@ internal fun LogSymptomSheetContent(
     onClearError: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    prefill: CoachAction.SymptomProposed? = null,
+    prefillKey: String? = null,
 ) {
     val colors = MealsyTheme.colors
     val haptics = rememberMealsyHaptics()
 
-    val key = editing?.symptomId ?: "new"
-    var label by remember(key) { mutableStateOf(editing?.label.orEmpty()) }
-    var severity by remember(key) { mutableIntStateOf((editing?.severity ?: DEFAULT_SHEET_SEVERITY).coerceIn(1, 10)) }
-    var severityTouched by remember(key) { mutableStateOf(false) }
+    val draft = if (editing == null) prefill else null
+    val prefillRegion = remember(draft) { draft?.bodyRegion?.let(BodyRegion::fromWire) }
+    val prefillSide = remember(draft) { draft?.bodySide?.let(BodySide::fromWire) ?: BodySide.Center }
+    val key = editing?.symptomId ?: prefillKey ?: draft?.let { "proposal:${it.hashCode()}" } ?: "new"
+    var label by remember(key) { mutableStateOf((editing?.label ?: draft?.label).orEmpty().take(MAX_LABEL_CHARS)) }
+    var severity by remember(key) {
+        mutableIntStateOf((editing?.severity ?: draft?.severity ?: DEFAULT_SHEET_SEVERITY).coerceIn(1, 10))
+    }
+    var severityTouched by remember(key) { mutableStateOf(draft?.severity != null) }
     var loggedOn by remember(key) { mutableStateOf(editing?.loggedOn ?: today) }
     var loggedAtTime by remember(key) { mutableStateOf(if (editing != null) editing.loggedAtTime else nowTime) }
     var whenMenuExpanded by remember(key) { mutableStateOf(false) }
     var showDatePicker by remember(key) { mutableStateOf(false) }
     var moreExpanded by remember(key) {
         mutableStateOf(
-            editing != null && (
-                editing.bodySites.isNotEmpty() ||
-                    editing.durationMin != null ||
-                    !editing.note.isNullOrBlank()
+            (
+                editing != null && (
+                    editing.bodySites.isNotEmpty() ||
+                        editing.durationMin != null ||
+                        !editing.note.isNullOrBlank()
+                )
+            ) || (
+                draft != null && (
+                    prefillRegion != null ||
+                        draft.durationMin != null ||
+                        !draft.note.isNullOrBlank()
+                )
             ),
         )
     }
-    var selectedRegion by remember(key) { mutableStateOf(editing?.bodySites?.firstOrNull()?.region) }
-    var selectedSide by remember(key) { mutableStateOf(editing?.bodySites?.firstOrNull()?.side ?: BodySide.Center) }
+    var selectedRegion by remember(key) { mutableStateOf(editing?.bodySites?.firstOrNull()?.region ?: prefillRegion) }
+    var selectedSide by remember(key) {
+        mutableStateOf(editing?.bodySites?.firstOrNull()?.side ?: if (prefillRegion != null) prefillSide else BodySide.Center)
+    }
     var bodySitesTouched by remember(key) { mutableStateOf(false) }
-    var durationMin by remember(key) { mutableStateOf(editing?.durationMin) }
-    var note by remember(key) { mutableStateOf(editing?.note.orEmpty()) }
+    var durationMin by remember(key) {
+        mutableStateOf(editing?.durationMin ?: draft?.durationMin?.coerceIn(MIN_DURATION_MIN, MAX_DURATION_MIN))
+    }
+    var note by remember(key) { mutableStateOf((editing?.note ?: draft?.note).orEmpty().take(MAX_NOTE_CHARS)) }
     var localBlankError by remember(key) { mutableStateOf(false) }
 
     val displayedBodyRegions =
-        remember(editing) {
-            (PRIMARY_BODY_REGIONS + editing?.bodySites.orEmpty().map { it.region }).distinct()
+        remember(editing, prefillRegion) {
+            (PRIMARY_BODY_REGIONS + editing?.bodySites.orEmpty().map { it.region } + listOfNotNull(prefillRegion)).distinct()
         }
     val quickPickLabels =
         remember(suggestions) {

@@ -128,6 +128,9 @@ internal fun ChatMessageRow(
     onLoadSymptomBands: () -> Unit = {},
     onRateSymptomCard: (String, Int, () -> Unit) -> Unit = { _, _, _ -> },
     onUndoSymptomCard: (String) -> Unit = {},
+    onOpenSymptomProposal: (ChatMsg.SymptomProposalCard) -> Unit = {},
+    onDismissSymptomProposal: (String) -> Unit = {},
+    onUndoSymptomProposal: (String) -> Unit = {},
     isFirstInRun: Boolean = true,
     isLastInRun: Boolean = true,
     showTimestamp: Boolean = false,
@@ -358,6 +361,20 @@ internal fun ChatMessageRow(
                     onRequestBands = onLoadSymptomBands,
                     onOpenSymptoms = onOpenSymptoms,
                     onRate = onRate,
+                    onUndo = onUndo,
+                )
+            }
+
+            is ChatMsg.SymptomProposalCard -> {
+                val onOpenSheet = remember(msg, onOpenSymptomProposal) { { onOpenSymptomProposal(msg) } }
+                val onDismiss = remember(msg.id, onDismissSymptomProposal) { { onDismissSymptomProposal(msg.id) } }
+                val onUndo = remember(msg.id, onUndoSymptomProposal) { { onUndoSymptomProposal(msg.id) } }
+                SymptomProposalCardRow(
+                    msg = msg,
+                    severityBands = symptomSeverityBands,
+                    onOpenSheet = onOpenSheet,
+                    onDismiss = onDismiss,
+                    onOpenSymptoms = onOpenSymptoms,
                     onUndo = onUndo,
                 )
             }
