@@ -162,6 +162,7 @@ class GlideConfig(BaseModel):
     model: str
     intent_min_probability: float = Field(ge=0.5, le=1.0)
     log_offer_min_probability: float = Field(ge=0.0, le=1.0)
+    symptom_offer_min_probability: float = Field(default=0.7, ge=0.0, le=1.0)
     log_offer_text: str = Field(min_length=1)
     request_timeout_s: float = Field(gt=0)
     warm_up_timeout_s: float = Field(gt=0)

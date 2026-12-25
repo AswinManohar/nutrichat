@@ -2,12 +2,14 @@
 
 GLiDE returns calibrated probabilities for fixed questions instead of
 generated text, so the orchestrator can act on how sure the judgment is. One
-request per fresh message asks three questions (they share the same state
+request per fresh message asks four questions (they share the same state
 and one round trip):
 
 - ``intent``: is the user reporting food, asking the coach, or neither?
 - ``reports_food``: does a question also report food they just ate? Drives the
   offer to log on coaching replies.
+- ``reports_symptom``: does the message state a current or recent physical
+  symptom (standalone or alongside a meal)? Drives the symptom proposal card.
 - ``needs_guidance``: recorded next to Gemini's decision for later comparison;
   never acted on.
 
@@ -70,7 +72,8 @@ _INTENT_QUESTION = choice(
                 "skipping, checking off, or reporting completion of a tracked "
                 "habit, routine, or daily plan (even when mentioning water, "
                 "vitamins, or meal prep, e.g. 'finished my daily water' or "
-                "'done with my hydration habit'). "
+                "'done with my hydration habit'), and standalone physical "
+                "symptom reports with no food to log. "
                 "A food name that contains a nutrient word is still a "
                 "report, not a question about that nutrient."
             ),
@@ -86,10 +89,12 @@ _INTENT_QUESTION = choice(
             "covers": (
                 "Asking a question or requesting help about nutrition: totals, "
                 "history, trends, goals, progress, whether a food is healthy, "
-                "what to eat, meal plans, or advice; or creating, editing, "
+                "what to eat, meal plans, or advice; creating, editing, "
                 "scheduling, pausing, skipping, checking off, or reporting "
                 "completion of habits, routines, or daily plans (including "
-                "water, hydration, supplement, or meal-prep habits)."
+                "water, hydration, supplement, or meal-prep habits); or "
+                "reporting a standalone physical symptom without naming food "
+                "to log."
             ),
             "excludes": "Statements that only report what was eaten.",
             "examples": [
@@ -102,6 +107,8 @@ _INTENT_QUESTION = choice(
                 "check off my evening walk for today",
                 "done with my hydration habit",
                 "finished my daily water",
+                "my head is killing me",
+                "I feel nauseous right now",
             ],
         },
         "other": (
@@ -133,6 +140,30 @@ _REPORTS_FOOD_QUESTION = noul(
     },
 )
 
+_REPORTS_SYMPTOM_QUESTION = noul(
+    instructions=(
+        "Does `message` state that the user is currently or recently "
+        "experiencing a physical symptom (such as headache, bloating, nausea, "
+        "acid reflux, burping, fatigue, stomach pain, rash, dizziness, etc.)?"
+    ),
+    criteria={
+        "true": (
+            "First-person present or recent physical symptom report, either "
+            "standalone or alongside a meal report, e.g. 'my head is killing "
+            "me', 'I had chips for breakfast and now I feel a bit burpy', "
+            "'ugh I feel nauseous after lunch', 'been bloated since dinner'."
+        ),
+        "false": (
+            "Pure food/habit reports with no symptom, hypothetical or general "
+            "questions ('does dairy cause bloating?', 'what foods trigger "
+            "migraines?'), past resolved history ('I used to get migraines in "
+            "college'), someone else's symptom ('my wife gets migraines'), or "
+            "negated/resolved statements ('no headache today', 'the bloating "
+            "finally stopped')."
+        ),
+    },
+)
+
 _NEEDS_GUIDANCE_QUESTION = noul(
     instructions=(
         "Assume `message` is addressed to a nutrition coach. Does answering it "
@@ -145,6 +176,7 @@ _NEEDS_GUIDANCE_QUESTION = noul(
 ROUTING_QUESTIONS: Questions = {
     "intent": _INTENT_QUESTION,
     "reports_food": _REPORTS_FOOD_QUESTION,
+    "reports_symptom": _REPORTS_SYMPTOM_QUESTION,
     "needs_guidance": _NEEDS_GUIDANCE_QUESTION,
 }
 
@@ -156,6 +188,7 @@ class RoutingJudgment(BaseModel):
     certainty: float = Field(ge=0.5, le=1.0)
     raw_choice: Literal["log_meal", "coaching", "other"]
     reports_food: float = Field(ge=0.0, le=1.0)
+    reports_symptom: float = Field(default=0.0, ge=0.0, le=1.0)
     needs_guidance: float = Field(ge=0.0, le=1.0)
     latency_ms: float = Field(ge=0.0)
     model: str
@@ -261,6 +294,7 @@ async def judge_message(message: str) -> tuple[RoutingJudgment | None, str | Non
             certainty=max(p_log, 1.0 - p_log),
             raw_choice=raw_choice,
             reports_food=response.noul("reports_food"),
+            reports_symptom=response.noul("reports_symptom"),
             needs_guidance=response.noul("needs_guidance"),
             latency_ms=(time.perf_counter() - start) * 1000,
             model=response.model,

@@ -400,11 +400,12 @@ features:
 
 glide:
   # Fastino GLiDE (System One): one request per fresh text message answers
-  # "log a meal or ask the coach?" plus two yes/no questions (does it also
-  # report food; does it need guidance). See agent/system_one.py and
-  # specs/009-migrate-jev-to-glide/. Needs FASTINO_API_KEY; without it every
-  # fresh message is routed by the Gemini classifier instead. Also answers
-  # the memory save decision (agent/memory_judge.py).
+  # "log a meal or ask the coach?" plus three yes/no questions (does it also
+  # report food; does it report a symptom; does it need guidance). See
+  # agent/system_one.py and specs/009-migrate-jev-to-glide/. Needs
+  # FASTINO_API_KEY; without it every fresh message is routed by the Gemini
+  # classifier instead. Also answers the memory save decision
+  # (agent/memory_judge.py).
   base_url: "https://api.fastino.ai"
   model: "fastino/GLiDE"
 
@@ -421,6 +422,10 @@ glide:
   # log_offer_text ("I had pizza, was that bad?"). Probe 2026-10-13: mixed
   # messages 0.99-1.00, pure questions and small talk <= 0.02.
   log_offer_min_probability: 0.7
+  # P(message reports a current/recent physical symptom) at or above which
+  # routing forces the symptoms domain (coaching) or extracts a symptom
+  # proposal card in parallel (log_meal).
+  symptom_offer_min_probability: 0.7
   log_offer_text: "Want me to log that? Send me what you had and I'll add it."
 
   # Per-request wait for a routing judgment, no retries. Past it, Gemini
