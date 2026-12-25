@@ -33,6 +33,7 @@ from backend.agent.actions import (
     DietSettingAction,
     MemoryRemovedAction,
     MemorySavedAction,
+    SymptomLoggedAction,
     serialize_actions,
 )
 from backend.agent.capabilities import (
@@ -73,6 +74,50 @@ def test_coach_action_discriminated_union_and_serialization() -> None:
     assert isinstance(parsed[1], MemoryRemovedAction)
     assert isinstance(parsed[2], DietSettingAction)
     assert serialize_actions(parsed) == raw
+
+
+def test_symptom_logged_action_union_and_serialization() -> None:
+    adapter = TypeAdapter(CoachAction)
+    raw = [{"kind": "symptom_logged", "symptom_id": "sym-1", "label": "Headache"}]
+    parsed = [adapter.validate_python(item) for item in raw]
+    assert isinstance(parsed[0], SymptomLoggedAction)
+    assert serialize_actions(parsed) == raw
+    with pytest.raises(ValidationError):
+        SymptomLoggedAction(
+            symptom_id="sym-1",
+            label="Headache",
+            unexpected="boom",  # type: ignore[call-arg]
+        )
+
+
+def test_symptoms_capability_resolution_gates() -> None:
+    cap = CAPABILITY_REGISTRY.get("symptoms")
+    assert cap is not None
+    assert cap.domain == "symptoms"
+    assert cap.feature_flag == "symptom_logging"
+    assert cap.always_attach is False
+
+    features_on = SimpleNamespace(
+        features=SimpleNamespace(habits_routines=True, symptom_logging=True)
+    )
+    features_off = SimpleNamespace(
+        features=SimpleNamespace(habits_routines=True, symptom_logging=False)
+    )
+    with (
+        patch("backend.agent.capabilities.profile_active", return_value=False),
+        patch("backend.agent.capabilities.get_tunables", return_value=features_on),
+    ):
+        assert [c.name for c in CAPABILITY_REGISTRY.resolve(USER, ("symptoms",))] == [
+            "symptoms"
+        ]
+        assert CAPABILITY_REGISTRY.resolve(None, ("symptoms",)) == []
+        assert CAPABILITY_REGISTRY.resolve(USER, ("nutrition",)) == []
+
+    with (
+        patch("backend.agent.capabilities.profile_active", return_value=False),
+        patch("backend.agent.capabilities.get_tunables", return_value=features_off),
+    ):
+        assert CAPABILITY_REGISTRY.resolve(USER, ("symptoms",)) == []
 
 
 def test_coach_action_forbids_extra_fields() -> None:
@@ -375,6 +420,59 @@ async def test_orchestrator_emits_serialized_actions_when_present() -> None:
         {"kind": "memory_saved", "fact": "Dislikes mushrooms", "fact_kind": "dislike"}
     ]
     assert response["response_id"] == "resp-1"
+
+
+async def test_orchestrator_emits_symptom_logged_action_without_bespoke_field() -> None:
+    graph = MagicMock()
+    graph.aget_state = AsyncMock(return_value=MagicMock(next=()))
+    judgment = RoutingJudgment(
+        intent="coaching",
+        certainty=0.99,
+        raw_choice="coaching",
+        reports_food=0.01,
+        needs_guidance=0.1,
+        latency_ms=100.0,
+        model="glide",
+        input_tokens=100,
+    )
+    coaching_result = CoachingResult(
+        message="Logged your headache. Try some water and rest.",
+        parsed=QueryParsed(time_range="today", domains=["symptoms"]),
+        actions=[SymptomLoggedAction(symptom_id="sym-9", label="headache")],
+    )
+
+    with (
+        patch("backend.agent.orchestrator.build_graph", return_value=graph),
+        patch(
+            "backend.agent.orchestrator.judge_message",
+            new=AsyncMock(return_value=(judgment, None)),
+        ),
+        patch(
+            "backend.agent.orchestrator.consume_llm_credit",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "backend.agent.orchestrator._coaching_agent.handle",
+            new_callable=AsyncMock,
+            return_value=coaching_result,
+        ),
+        patch(
+            "backend.agent.orchestrator.save_coaching_response",
+            new_callable=AsyncMock,
+            return_value="resp-2",
+        ),
+        patch(
+            "backend.agent.orchestrator.append_coaching_turns",
+            new_callable=AsyncMock,
+        ),
+        patch("backend.agent.orchestrator.extract_and_store_facts"),
+    ):
+        response = await handle_message(USER, "my head is killing me", "thread-2", None)
+
+    assert response["actions"] == [
+        {"kind": "symptom_logged", "symptom_id": "sym-9", "label": "headache"}
+    ]
+    assert "logged_symptom" not in response
 
 
 # ---------------------------------------------------------------------------

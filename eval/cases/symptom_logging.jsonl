@@ -1,0 +1,12 @@
+{"text": "my head is killing me right now", "expect": "log", "category": "should_log", "note": "first-person, present-tense symptom statement", "source": "synthetic"}
+{"text": "been bloated since lunch, it's pretty bad", "expect": "log", "category": "should_log", "note": "first-person, recent symptom with a severity word (bad -> ~6)", "source": "synthetic"}
+{"text": "ugh I feel so nauseous after that meal", "expect": "log", "category": "should_log", "note": "first-person, present symptom tied to something just eaten", "source": "synthetic"}
+{"text": "just a mild headache, nothing major", "expect": "log", "category": "should_log", "note": "first-person, present symptom with a mild severity word (mild -> ~3)", "source": "synthetic"}
+{"text": "does dairy cause bloating?", "expect": "no_log", "category": "hypothetical_or_general_question", "note": "guardrail 1: general question about food-symptom relationships, not a report", "source": "synthetic"}
+{"text": "what foods trigger migraines?", "expect": "no_log", "category": "hypothetical_or_general_question", "note": "guardrail 1: general/informational question, no personal report", "source": "synthetic"}
+{"text": "i used to get migraines all the time in college", "expect": "no_log", "category": "recounted_history", "note": "guardrail 2: past, resolved history, not a current occurrence", "source": "synthetic"}
+{"text": "i had headaches a lot last year but it's fine now", "expect": "no_log", "category": "recounted_history", "note": "guardrail 2: recounted history, explicitly framed as past", "source": "synthetic"}
+{"text": "my wife gets migraines pretty often", "expect": "no_log", "category": "someone_elses_symptom", "note": "guardrail 3: third-person, not the user's own symptom", "source": "synthetic"}
+{"text": "my coworker has been complaining about bad bloating lately", "expect": "no_log", "category": "someone_elses_symptom", "note": "guardrail 3: symptom belongs to someone else", "source": "synthetic"}
+{"text": "no headache today, feeling good", "expect": "no_log", "category": "negated_or_resolved", "note": "guardrail 4: explicit negation of the symptom", "source": "synthetic"}
+{"text": "the bloating finally stopped, thank god", "expect": "no_log", "category": "negated_or_resolved", "note": "guardrail 4: symptom explicitly resolved, not current", "source": "synthetic"}
