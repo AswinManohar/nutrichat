@@ -76,7 +76,7 @@ import app.mealsy.domain.ProteinFood
  * @param onOpenMealType Navigates to a meal-type's detail, given its wire key
  *   ("breakfast"|"lunch"|"dinner"|"snack").
  * @param onOpenMyMeals Navigates to the My Meals screen (the "My meals" row).
- * @param onOpenSymptoms Navigates to the Symptoms screen (the "Symptoms" row).
+ * @param onOpenSymptoms Navigates to the Symptoms screen (the "Add symptoms" row).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -332,6 +332,14 @@ private fun HomeLoaded(
             }
         }
 
+        Spacer(modifier = Modifier.height(28.dp))
+
+        Text(
+            text = stringResource(R.string.home_saved_meals_section),
+            style = MealsyType.section,
+            color = MealsyTheme.colors.ink,
+        )
+
         Spacer(modifier = Modifier.height(12.dp))
 
         ListContainer {
@@ -346,9 +354,21 @@ private fun HomeLoaded(
                     )
                 },
             )
-            InsetDivider()
+        }
+
+        Spacer(modifier = Modifier.height(28.dp))
+
+        Text(
+            text = stringResource(R.string.home_symptoms_section),
+            style = MealsyType.section,
+            color = MealsyTheme.colors.ink,
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        ListContainer {
             ListRow(
-                label = stringResource(R.string.home_symptoms),
+                label = stringResource(R.string.home_symptoms_add),
                 onClick = onOpenSymptoms,
                 leading = {
                     PastelIconCircle(
